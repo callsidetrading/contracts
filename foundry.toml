@@ -1,0 +1,38 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["node_modules"]
+solc_version = "0.8.30"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 2000
+no_match_path = "test/fork/*"
+via_ir = true
+# The quoter reverts before it pays, so solc finds the rest of each swap unreachable there.
+ignored_error_codes = ["license", "code-size", "init-code-size", "transient-storage", "unreachable"]
+fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./test/vectors" }, { access = "read", path = "./out" }]
+remappings = [
+  "forge-std/=node_modules/forge-std/src/",
+  "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
+]
+
+[lint]
+lint_on_build = false
+
+[fuzz]
+runs = 512
+
+[invariant]
+runs = 64
+depth = 64
+fail_on_revert = false
+
+[fmt]
+line_length = 110
+number_underscore = "thousands"
+sort_imports = true
+
+[profile.fork]
+match_path = "test/fork/*"
+no_match_path = "none"
