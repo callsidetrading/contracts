@@ -15,7 +15,10 @@ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
 /// @param maxTradeUsd Dollars with 18 decimals, like `maxDayUsd`, which counts a trading day.
+/// @param maxTokenBps The most one stock token may be of the account's value after a buy, in basis points.
 /// @param sessions The sessions it may trade in, added up: 1 regular, 2 extended, 4 overnight, 8 closed.
+/// @param expiry Unix time the grant stops at, at most 365 days ahead.
+/// @param approveEach Every order also needs the owner's signature.
 struct Limits {
     uint96 maxTradeUsd;
     uint96 maxDayUsd;
@@ -205,7 +208,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
 
     /// @notice Gives `executor` a grant on the calling Safe.
     /// @dev A verified creator may sign a first ordinary grant for the strategy after its trial grant ends.
-    ///      This permanently closes trial enrollment for that Safe. Prior records stay in the trial registry.
+    ///      This permanently closes trial enrolment for that Safe. Prior records stay in the trial registry.
     /// @param agent Id the fills are recorded under. An id registered to another account is refused.
     /// @param tokens Stock tokens the grant may trade. Empty means every listed token.
     function grant(address executor, bytes32 agent, Limits calldata limits, address[] calldata tokens)
@@ -250,7 +253,8 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         _ordinary[msg.sender] = true;
     }
 
-    /// @notice Opt into a screened trial from a dedicated Safe. The strategy and each follower sign independently.
+    /// @notice Enrols the calling Safe in a screened trial, which only a Safe dedicated to trials may join. The
+    ///         strategy and each follower sign independently.
     /// @param budgetUsd Initial USDG budget in 18-decimal units. Trials charge no follow fee.
     function joinTrial(
         bytes32 trialId,
@@ -378,7 +382,8 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     }
 
     /// @notice Fills an order the owner signed, without a grant. An agent's limits don't apply to it. The price band,
-    ///         the list of tokens and pools and the account cap do. It isn't recorded as a call.
+    ///         the list of tokens and pools and the account cap do. It isn't recorded as a call. On a trial account it
+    ///         also ends the trial grant.
     function ownerSwap(Order calldata order, Proof calldata proof, bytes calldata route)
         external
         nonReentrant

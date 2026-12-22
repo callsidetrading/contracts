@@ -2,6 +2,9 @@
 pragma solidity ^0.8.28;
 
 /// @notice Append-only record of agent fills. Only the module that made the fill can write, in the same transaction.
+/// @dev `Call` doesn't name the Safe: `grantId` links it to the module's `Granted` event. The module refuses fills under
+///      an agent id registered to another account, but an id nobody has registered yet can be used by any Safe. Credit an
+///      agent only with fills from grants on its registered account.
 contract CallLog {
     address public immutable module;
     uint256 public count;

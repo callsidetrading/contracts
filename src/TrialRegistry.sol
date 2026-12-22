@@ -139,7 +139,7 @@ contract TrialRegistry {
         emit AdmissionSet(trialId, safe, termsHash);
     }
 
-    /// @notice Stop new enrollments and buys, preserving exits within each owner's original authorization.
+    /// @notice Stops new enrolments and buys. Exits stay open within each owner's original authorisation.
     function setPaused(bytes32 trialId, bool paused) external onlyOperator {
         if (trials[trialId].agent == 0) revert InvalidTrial();
         trials[trialId].paused = paused;

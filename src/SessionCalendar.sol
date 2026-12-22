@@ -90,7 +90,8 @@ contract SessionCalendar is Ownable2Step {
         return ts >= start && ts < end ? 4 hours : 5 hours;
     }
 
-    /// @dev UTC calendar months completed, using the same day-of-month rule as the evidence review.
+    /// @notice Whole UTC calendar months from `from` to `through`. A month is complete once `through` reaches the day of
+    ///         the month that `from` is on.
     function elapsedMonths(uint256 from, uint256 through) external pure returns (uint256) {
         (uint256 start, uint256 first) = _month(from / DAY);
         (uint256 end, uint256 last) = _month(through / DAY);

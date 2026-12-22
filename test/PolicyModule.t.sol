@@ -203,6 +203,21 @@ contract PolicyModuleTest is Base {
         assertEq(module.remainingToday(id), 900e18);
     }
 
+    function test_salesUseUpTheDailyLimitToo() public {
+        uint256 id = _grant(_limits());
+        for (uint256 i; i < 3; ++i) {
+            _buy(id, 250);
+        }
+        uint256 sale = uint256(250e18) / 142;
+        _sell(id, sale);
+        assertEq(module.remainingToday(id), 250e18 - sale * 142);
+
+        Order memory o = _order(id, address(nvda), address(usdg), uint256(1e18) / 142 + 1);
+        vm.prank(agent);
+        vm.expectPartialRevert(PolicyModule.OverDayLimit.selector);
+        module.swap(o, _noProof(), _route(nvdaPool, o.tokenIn, o.tokenOut));
+    }
+
     function test_tokenConcentrationLimit() public {
         Limits memory l = _limits();
         l.maxTokenBps = 300;
@@ -544,6 +559,129 @@ contract PolicyModuleTest is Base {
         _expectBuyRevert(id, 100, abi.encodeWithSelector(MockStockToken.Blocked.selector, safe));
         issuer.setBlocked(safe, false);
         _buy(id, 100);
+    }
+
+    function test_zeroAmountIsRefused() public {
+        uint256 id = _grant(_limits());
+        Order memory o = _order(id, address(usdg), address(nvda), 0);
+        bytes memory route = _route(nvdaPool, o.tokenIn, o.tokenOut);
+        vm.prank(agent);
+        vm.expectRevert(PolicyModule.BadOrder.selector);
+        module.swap(o, _noProof(), route);
+
+        o.grantId = 0;
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        vm.expectRevert(PolicyModule.BadOrder.selector);
+        module.ownerSwap(o, p, route);
+    }
+
+    function test_tradingFeeRoundsDownForTheAccount() public {
+        uint256 id = _grant(_limits());
+        uint256 amountIn = 100e6 + 999;
+        Order memory o = _order(id, address(usdg), address(nvda), amountIn);
+        vm.prank(agent);
+        uint256 shares = module.swap(o, _noProof(), _route(nvdaPool, o.tokenIn, o.tokenOut));
+        // 0.1% of 100.000999 USDG is 100_000.999 units.
+        assertEq(usdg.balanceOf(address(feeRouter)), 100_000);
+        assertEq(usdg.balanceOf(safe), 10_000e6 - amountIn);
+
+        uint256 cash = usdg.balanceOf(safe);
+        uint256 out = _sell(id, shares);
+        uint256 fee = usdg.balanceOf(address(feeRouter)) - 100_000;
+        assertEq(usdg.balanceOf(safe) - cash, out);
+        assertGt(fee, 0);
+        assertEq(fee, (out + fee) * 1000 / 1e6);
+        assertEq(usdg.balanceOf(address(router)), 0);
+    }
+
+    function test_aGrantTradesUntilItsExpiryAndOnlyItsSafeCanExtendIt() public {
+        Limits memory l = _limits();
+        l.expiry = uint40(vm.getBlockTimestamp() + 1 hours);
+        uint256 id = _grant(l);
+        vm.warp(l.expiry - 1);
+        uint256 shares = _buy(id, 100);
+
+        vm.warp(l.expiry);
+        _expectBuyRevert(id, 100, abi.encodeWithSelector(PolicyModule.GrantInactive.selector));
+        Order memory o = _order(id, address(nvda), address(usdg), shares);
+        vm.prank(agent);
+        vm.expectRevert(PolicyModule.GrantInactive.selector);
+        module.swap(o, _noProof(), _route(nvdaPool, o.tokenIn, o.tokenOut));
+        assertEq(module.remainingToday(id), 900e18);
+
+        l.expiry = uint40(vm.getBlockTimestamp() + 1 days);
+        vm.prank(agent);
+        vm.expectRevert(PolicyModule.NotYourGrant.selector);
+        module.setLimits(id, l, true, new address[](0), new address[](0));
+        vm.prank(safe);
+        module.setLimits(id, l, true, new address[](0), new address[](0));
+        _sell(id, shares);
+    }
+
+    function test_aRevokedGrantStaysRevoked() public {
+        uint256 id = _grant(_limits());
+        vm.prank(agent);
+        module.revoke(id);
+        vm.prank(safe);
+        vm.expectRevert(PolicyModule.GrantInactive.selector);
+        module.setLimits(id, _limits(), true, new address[](0), new address[](0));
+        _expectBuyRevert(id, 100, abi.encodeWithSelector(PolicyModule.GrantInactive.selector));
+
+        vm.prank(agent);
+        vm.expectRevert(PolicyModule.NotYourGrant.selector);
+        module.revoke(id + 1);
+    }
+
+    function test_aHaltStopsSalesAndTheOwnersTradesToo() public {
+        uint256 id = _grant(_limits());
+        uint256 shares = _buy(id, 100);
+        bytes memory route = _route(nvdaPool, address(nvda), address(usdg));
+        Order memory o = _order(id, address(nvda), address(usdg), shares);
+        Order memory mine = _order(0, address(nvda), address(usdg), shares);
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, module.hashOrder(mine));
+        bytes memory halted = abi.encodeWithSelector(PriceGuard.Halted.selector, address(nvda));
+
+        vm.prank(curatorC);
+        registry.halt(address(nvda));
+        vm.prank(agent);
+        vm.expectRevert(halted);
+        module.swap(o, _noProof(), route);
+        vm.expectRevert(halted);
+        module.ownerSwap(mine, p, route);
+
+        _change(abi.encodeCall(registry.resume, (address(nvda))));
+        vm.prank(guardian);
+        registry.haltAll();
+        vm.prank(agent);
+        vm.expectRevert(halted);
+        module.swap(o, _noProof(), route);
+
+        _change(abi.encodeCall(registry.resumeAll, ()));
+        vm.prank(agent);
+        module.swap(o, _noProof(), route);
+    }
+
+    function test_anIssuerPauseStopsSalesToo() public {
+        uint256 id = _grant(_limits());
+        uint256 shares = _buy(id, 100);
+        bytes memory paused = abi.encodeWithSelector(PriceGuard.IssuerPaused.selector, address(nvda));
+        Order memory o = _order(id, address(nvda), address(usdg), shares);
+        bytes memory route = _route(nvdaPool, o.tokenIn, o.tokenOut);
+
+        nvda.pauseOracle();
+        vm.prank(agent);
+        vm.expectRevert(paused);
+        module.swap(o, _noProof(), route);
+        nvda.unpauseOracle();
+        issuer.setPaused(true);
+        vm.prank(agent);
+        vm.expectRevert(paused);
+        module.swap(o, _noProof(), route);
+        issuer.setPaused(false);
+        vm.prank(agent);
+        module.swap(o, _noProof(), route);
     }
 
     function _expectBuyRevert(uint256 id, uint256 usd, bytes memory reason) internal {

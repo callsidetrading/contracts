@@ -235,6 +235,18 @@ contract FollowTest is Base {
         feeRouter.route(1);
     }
 
+    function test_splitRoundsDownAndLeavesNothingBehind() public {
+        usdg.mint(address(feeRouter), 19);
+        feeRouter.route(19);
+        assertEq(usdg.balanceOf(operations), 15);
+        assertEq(usdg.balanceOf(treasury), 1);
+        assertEq(usdg.balanceOf(rebates), 0);
+        assertEq(usdg.balanceOf(buyback), 3);
+        assertEq(usdg.balanceOf(address(feeRouter)), 0);
+        vm.expectRevert(FeeRouter.BadValue.selector);
+        feeRouter.route(0);
+    }
+
     function test_splitNeverTouchesAgentBalances() public {
         uint256 id = _follow(100e18);
         uint256 got = _buy(id, 200);

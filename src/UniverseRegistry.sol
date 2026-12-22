@@ -198,6 +198,8 @@ contract UniverseRegistry {
         emit AllHalted(false);
     }
 
+    /// @param feed Zero removes the token as cash.
+    /// @param decimals_ The token's own decimals. The module reads 0 as 18, so set it for every cash token.
     function setCash(address token, address feed, uint8 decimals_) external onlySelf {
         if (_tokens[token].listed || decimals_ > 18) revert BadValue();
         _cash[token] = Cash(feed, decimals_);
