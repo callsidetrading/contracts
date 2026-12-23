@@ -4,13 +4,14 @@ pragma solidity ^0.8.28;
 import {PolicyModule} from "./PolicyModule.sol";
 import {SessionCalendar} from "./SessionCalendar.sol";
 import {TrialRegistry} from "./TrialRegistry.sol";
+import {ROBINHOOD_MAINNET} from "./UniverseRegistry.sol";
 import {IAgentRegistry} from "./interfaces/ICallside.sol";
 import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @notice Public agents. An agent is a builder's account, a model and a prompt version, so a new prompt is a new agent
-///         with a new record. Listing one can take a bond, which the builder gets back 14 days after delisting it.
+/// @notice Public agents. Builders declare the model and prompt fingerprint. Only a new registration starts a record.
+///         Mainnet listings require a bond, refundable 14 days after delisting.
 contract AgentRegistry is IAgentRegistry, Ownable2Step {
     using SafeERC20 for IERC20;
 
@@ -76,6 +77,12 @@ contract AgentRegistry is IAgentRegistry, Ownable2Step {
         reviewer = reviewer_;
     }
 
+    error OwnershipRequired();
+
+    function renounceOwnership() public pure override {
+        revert OwnershipRequired();
+    }
+
     function transferOwnership(address next) public override onlyOwner {
         if (next != address(0) && next == reviewer) revert BadValue();
         super.transferOwnership(next);
@@ -95,7 +102,7 @@ contract AgentRegistry is IAgentRegistry, Ownable2Step {
 
     /// @notice Applies to new listings. Existing bonds keep the token and amount they were posted with.
     function setBond(address token, uint256 amount) external onlyOwner {
-        if (token == address(0) && amount != 0) revert BadValue();
+        if (amount != 0 && token.code.length == 0) revert BadValue();
         bondToken = token;
         bondAmount = amount;
         emit BondSet(token, amount);
@@ -114,7 +121,10 @@ contract AgentRegistry is IAgentRegistry, Ownable2Step {
         external
         returns (bytes32 agent)
     {
-        if (payout == address(0) || bytes(model).length == 0) revert BadValue();
+        if (
+            payout == address(0) || bytes(model).length == 0 || bytes(model).length > 128
+                || bytes(uri).length > 2048
+        ) revert BadValue();
         agent = agentId(msg.sender, model, promptHash);
         if (_agents[agent].account != address(0)) revert AlreadyRegistered();
         _agents[agent].account = msg.sender;
@@ -125,7 +135,7 @@ contract AgentRegistry is IAgentRegistry, Ownable2Step {
 
     function list(bytes32 agent) external {
         Agent storage a = _own(agent);
-        if (a.listedAt != 0) revert WrongState();
+        if (a.listedAt != 0 || (block.chainid == ROBINHOOD_MAINNET && bondAmount == 0)) revert WrongState();
         a.listedAt = uint40(block.timestamp);
         a.delistedAt = 0;
         a.bondToken = bondToken;

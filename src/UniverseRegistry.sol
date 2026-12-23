@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {IAggregator} from "./interfaces/IExternal.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+uint256 constant ROBINHOOD_MAINNET = 4663;
+
 /// @notice What Callside may trade, where, and at what tolerance. Every change is proposed by one curator, waits out
 ///         `delay`, and is then approved by another. Halting is immediate and takes only the guardian or one curator.
 /// @dev There are always at least three curators, so one lost key leaves two who can still act and replace it.
@@ -32,6 +37,8 @@ contract UniverseRegistry {
     uint256 public constant MAX_DELAY = 14 days;
     uint256 public constant CHANGE_LIFE = 30 days;
     uint256 public constant MIN_CURATORS = 3;
+    /// @dev Every buy values the account across all of them, so this bounds its gas.
+    uint256 public constant MAX_ASSETS = 64;
 
     address private _deployer;
     uint256 public delay;
@@ -45,10 +52,12 @@ contract UniverseRegistry {
     address public beacon;
     address public approvedImplementation;
     address public refSigner;
-    address public staking;
+    address public discountSource;
 
     mapping(address => Token) private _tokens;
     mapping(address => Cash) private _cash;
+    address[] private _assets;
+    mapping(address => uint256) private _assetSlot;
     mapping(bytes32 => bool) public poolAllowed;
     mapping(uint8 session => uint256) public bandBps;
 
@@ -82,6 +91,8 @@ contract UniverseRegistry {
     error NotReady();
     error Expired();
     error BadValue();
+    error TooManyAssets();
+    error NoAnswer(address target);
     error CallFailed(uint256 index, bytes reason);
 
     modifier onlySelf() {
@@ -96,6 +107,7 @@ contract UniverseRegistry {
 
     constructor(address[] memory curators, address guardian_, uint256 delay_) {
         if (guardian_ == address(0) || delay_ > MAX_DELAY) revert BadValue();
+        if (block.chainid == ROBINHOOD_MAINNET && delay_ < MIN_DELAY) revert BadValue();
         for (uint256 i; i < curators.length; ++i) {
             _setCurator(curators[i], true);
         }
@@ -127,7 +139,7 @@ contract UniverseRegistry {
         onlyCurator
         returns (bytes32 sha)
     {
-        if (calls.length == 0) revert BadValue();
+        if (_deployer != address(0) || calls.length == 0) revert BadValue();
         sha = changeHash(calls, nonce++);
         uint40 readyAt = uint40(block.timestamp + delay);
         bool replacesGuardian = calls.length == 1 && bytes4(calls[0]) == this.setGuardian.selector;
@@ -180,11 +192,18 @@ contract UniverseRegistry {
         if (token == address(0) || _cash[token].feed != address(0) || sessions > 15) {
             revert BadValue();
         }
+        if (listed) {
+            if (block.chainid == ROBINHOOD_MAINNET && feed == address(0) && feed247 == address(0)) {
+                revert BadValue();
+            }
+            _checkAnswers(token, feed, feed247);
+        }
         Token storage t = _tokens[token];
         t.listed = listed;
         t.sessions = sessions;
         t.feed = feed;
         t.feed247 = feed247;
+        _track(token, listed);
         emit TokenSet(token, listed, sessions, feed, feed247);
     }
 
@@ -202,7 +221,9 @@ contract UniverseRegistry {
     /// @param decimals_ The token's own decimals. The module reads 0 as 18, so set it for every cash token.
     function setCash(address token, address feed, uint8 decimals_) external onlySelf {
         if (_tokens[token].listed || decimals_ > 18) revert BadValue();
+        if (feed != address(0)) _checkAnswers(token, feed, address(0));
         _cash[token] = Cash(feed, decimals_);
+        _track(token, feed != address(0));
         emit CashSet(token, feed, decimals_);
     }
 
@@ -231,7 +252,7 @@ contract UniverseRegistry {
         emit ConfigSet("fee", bps);
     }
 
-    /// @notice The most an account may hold and still buy, counting the holdings named in the order. Zero means no cap.
+    /// @notice The most an account may hold and still buy, counting everything in `assets`. Zero means no cap.
     function setAccountCap(uint256 usd) external onlySelf {
         accountCapUsd = usd;
         emit ConfigSet("accountCap", usd);
@@ -249,9 +270,9 @@ contract UniverseRegistry {
     }
 
     /// @notice Sets the optional discount contract. It can only lower fees.
-    function setStaking(address staking_) external onlySelf {
-        staking = staking_;
-        emit ConfigSet("staking", uint160(staking_));
+    function setDiscountSource(address discountSource_) external onlySelf {
+        discountSource = discountSource_;
+        emit ConfigSet("discountSource", uint160(discountSource_));
     }
 
     function setGuardian(address guardian_) external onlySelf {
@@ -281,6 +302,47 @@ contract UniverseRegistry {
 
     function isCash(address token) external view returns (bool) {
         return _cash[token].feed != address(0);
+    }
+
+    /// @notice Every listed stock token and every cash token, in no particular order.
+    function assets() external view returns (address[] memory) {
+        return _assets;
+    }
+
+    /// @dev Every buy reads the account's balance of every asset and prices the ones it holds, so a token is listed only
+    ///      when it and its feeds answer.
+    function _checkAnswers(address token, address feed, address feed247) private view {
+        (bool ok, bytes memory data) = token.staticcall(abi.encodeCall(IERC20.balanceOf, (address(this))));
+        if (!ok || data.length < 32) revert NoAnswer(token);
+        _checkFeed(feed);
+        _checkFeed(feed247);
+    }
+
+    function _checkFeed(address feed) private view {
+        if (feed == address(0)) return;
+        (bool ok, bytes memory data) = feed.staticcall(abi.encodeCall(IAggregator.latestRoundData, ()));
+        if (!ok || data.length < 160) revert NoAnswer(feed);
+        (, int256 answer) = abi.decode(data, (uint256, int256));
+        (ok, data) = feed.staticcall(abi.encodeCall(IAggregator.decimals, ()));
+        if (answer <= 0 || !ok || data.length < 32 || abi.decode(data, (uint256)) > 18) {
+            revert NoAnswer(feed);
+        }
+    }
+
+    function _track(address token, bool active) private {
+        uint256 slot = _assetSlot[token];
+        if (active == (slot != 0)) return;
+        if (active) {
+            if (_assets.length == MAX_ASSETS) revert TooManyAssets();
+            _assets.push(token);
+            _assetSlot[token] = _assets.length;
+            return;
+        }
+        address last = _assets[_assets.length - 1];
+        _assets[slot - 1] = last;
+        _assetSlot[last] = slot;
+        _assets.pop();
+        delete _assetSlot[token];
     }
 
     function _setCurator(address curator, bool active) private {

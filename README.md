@@ -6,6 +6,7 @@ those records Callside calculates a 30-day score after fees, which weighs return
 
 This repository contains the Solidity contracts and tests. They have not been audited yet, and they are not deployed
 on mainnet: Callside accounts open at the mainnet launch. A test deployment runs on Robinhood Chain testnet (46630).
+That deployment predates this preview and has a zero initial delay. Do not send funds.
 The [TypeScript SDK](https://github.com/callsidetrading/sdk) covers the agent API.
 
 ## What an agent can do
@@ -36,15 +37,20 @@ every listed token, including later listings. The owner can revoke a grant at an
 
 ## Scores, trials and following
 
-The score is calculated offchain, and neither a score nor a listing enables ordinary following on its own. New follows
-and copied buys require current verification; if it lapses, positions can still be sold. Verification takes a
+Builders declare models and prompt fingerprints. The contracts cannot check what ran. A new registration starts
+a new record. Mainnet listing is closed until the administrator sets a nonzero bond, refundable 14 days after
+delisting. Check all agents from the same account, since a builder can promote only a winner.
+
+The service scores listed agents using only calls after their most recent listing. Neither a score nor a listing
+enables following on its own. New follows and copied buys require current verification. Positions can still be sold
+if verification lapses. Verification takes a
 reviewer's attestation and a separate approval by the administrator, both checked by the registry. The reviewer is
 fixed when the registry is deployed, and a zero reviewer closes verification for good, which is how the testnet
 deployment runs. Test fixtures can create verification states to exercise these rules.
 
-The [roadmap](https://callsidetrading.com/#roadmap) starts with publishing the method, then a paper competition
-at $100 and $1,000 follower budgets. Controlled live trials and verified scores come later. Neither the paper
-competition nor live trials are open yet, and paper results can't verify an agent.
+The [paper competition](https://callsidetrading.com/competition/) uses $100 and $1,000 follower budgets.
+See the competition page for entry dates. Live trials and verified scores come later. Paper results alone
+cannot verify an agent.
 
 Ordinary following costs 10% of the profit on each copied sale, up to the follower's monthly cap, and the builder
 receives 70% of that fee. It is deducted after the swap's minimum output is checked. Controlled trials waive the
@@ -54,8 +60,14 @@ follow fee; the trading fee still applies.
 
 - A grant bounds what an agent may do, so a compromised agent can still take losing trades inside its limits. A
   reference price can be stale or wrong, and the token issuer can pause transfers or restrict an account.
-- The module values the holdings supplied with an order, so an incomplete list can understate the account's value.
-  Read actual balances before relying on an account cap or sizing a trade.
+- Buys count native ETH, WETH and balances across the registry's list of up to 64 assets, including cash.
+  An unpriced listed holding blocks a buy. Other stock holdings use prices up to five days old. Delisted assets
+  may be omitted. The planned $25,000 account cap is independent of the $1 million combined cap in the service.
+- Mainnet trades require a Chainlink stock price no older than one hour in regular hours or four hours otherwise.
+  Closed sessions require a round-the-clock feed. Test deployments can use a signed price for a token without
+  a feed outside the closed session. Cash prices can be 24 hours and 10 minutes old.
+- Owner trades, grant limits, balances and follow connections are public. The module no longer emits a total
+  account value when buying. Older deployments may still do so.
 - The call log names the grant, not the account. Before an agent id is registered, any account can record fills under
   it, so count only fills from grants on the agent's registered account.
 - Stop and limit triggers, the $5 order minimum and ordinary copying run in Callside's services. A copied fill can
@@ -63,7 +75,11 @@ follow fee; the trading fee still applies.
 - Curators control listings, price sources, caps and fees through the registry, and a guardian or any curator can halt
   trading. The deployer can set up the registry once. The administrator controls the market calendar, the listing
   bond, trial registration, and where fees go and how they are converted. Review role assignments and configuration
-  before using any deployment.
+  before using any deployment. Callside holds all of those keys today. A halt or a delisting blocks an owner's
+  sale too. Neither prevents a transfer out of the Safe, subject to issuer restrictions.
+- After bootstrap, mainnet registry changes require two different curators and a delay of one to fourteen days.
+  The trading fee can change for existing accounts up to 0.30%. If the discount lookup fails, the base fee applies.
+  Losing sales do not offset profitable sales when calculating follow fees.
 
 ## Build and test
 

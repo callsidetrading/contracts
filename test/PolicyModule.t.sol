@@ -196,6 +196,7 @@ contract PolicyModuleTest is Base {
 
         uint256 nextDay = WEEKDAY + 10 hours; // 20:00 in New York, an hour after midnight UTC
         vm.warp(nextDay - 1);
+        nvdaFeed.set(142e8, nextDay - 1);
         _expectBuyRevert(id, 1, abi.encodeWithSelector(PolicyModule.OverDayLimit.selector, 1001e18, 1000e18));
         vm.warp(nextDay);
         assertEq(module.remainingToday(id), 1000e18);
@@ -236,16 +237,22 @@ contract PolicyModuleTest is Base {
         module.swap(o, p, _route(nvdaPool, address(usdg), address(nvda)));
     }
 
-    function test_holdingsCannotBeCountedTwice() public {
+    function test_emptyHoldingsCannotBypassTheAccountCap() public {
         uint256 id = _grant(_limits());
-        Order memory o = _order(id, address(usdg), address(nvda), 100e6);
-        Proof memory p;
-        p.holdings = new address[](2);
-        p.holdings[0] = address(spy);
-        p.holdings[1] = address(spy);
+        spy.mint(safe, 1000e18);
+        vm.expectPartialRevert(PolicyModule.OverAccountCap.selector);
+        _buy(id, 200);
+    }
+
+    function test_unknownHoldingBlocksBuysButNotSales() public {
+        uint256 id = _grant(_limits());
+        _buy(id, 200);
+        spy.mint(safe, 1e18);
+        spyFeed.set(0, vm.getBlockTimestamp());
+        _expectBuyRevert(id, 100, abi.encodeWithSelector(PriceGuard.NoReference.selector, address(spy)));
+        Order memory o = _order(id, address(nvda), address(usdg), 1e18);
         vm.prank(agent);
-        vm.expectRevert(PolicyModule.BadOrder.selector);
-        module.swap(o, p, _route(nvdaPool, address(usdg), address(nvda)));
+        module.swap(o, _noProof(), _route(nvdaPool, address(nvda), address(usdg)));
     }
 
     function test_grantTradesOnlyItsTokens() public {
@@ -376,6 +383,7 @@ contract PolicyModuleTest is Base {
         uint256 id = _grant(_limits());
         uint256 t = WEEKDAY + 1 days + 10 minutes;
         vm.warp(t);
+        nvdaFeed.set(142e8, t);
         _buy(id, 100);
         vm.warp(t + 1);
         nvdaFeed.set(142e8, t + 1);
@@ -541,12 +549,16 @@ contract PolicyModuleTest is Base {
         assertEq(weth.balanceOf(address(router)), 0);
     }
 
-    function test_stakingDiscountCanOnlyLowerTheFee() public {
-        address staking = makeAddr("staking");
-        _change(abi.encodeCall(registry.setStaking, (staking)));
-        vm.mockCall(staking, abi.encodeWithSignature("feeDiscountBps(address)", safe), abi.encode(2500));
+    function test_discountCanOnlyLowerTheFee() public {
+        address discountSource = makeAddr("discountSource");
+        _change(abi.encodeCall(registry.setDiscountSource, (discountSource)));
+        vm.mockCall(
+            discountSource, abi.encodeWithSignature("feeDiscountBps(address)", safe), abi.encode(2500)
+        );
         assertEq(module.tradingFeePips(safe), 750);
-        vm.mockCall(staking, abi.encodeWithSignature("feeDiscountBps(address)", safe), abi.encode(50_000));
+        vm.mockCall(
+            discountSource, abi.encodeWithSignature("feeDiscountBps(address)", safe), abi.encode(50_000)
+        );
         assertEq(module.tradingFeePips(safe), 0);
     }
 
@@ -696,5 +708,52 @@ contract PolicyModuleTest is Base {
             if (logs[i].topics[0] == topic) return logs[i];
         }
         revert("log not found");
+    }
+
+    function test_failedDiscountDoesNotPreventSales() public {
+        address source = makeAddr("discount");
+        _change(abi.encodeCall(registry.setDiscountSource, (source)));
+        assertEq(module.tradingFeePips(safe), 1000);
+        bytes memory query = abi.encodeWithSignature("feeDiscountBps(address)", safe);
+        vm.mockCall(source, query, hex"ff");
+        assertEq(module.tradingFeePips(safe), 1000);
+        vm.mockCallRevert(source, query, bytes("offline"));
+        assertEq(module.tradingFeePips(safe), 1000);
+        uint256 id = _grant(_limits());
+        _buy(id, 200);
+        assertGt(_sell(id, 1e18), 0);
+    }
+
+    function test_ownerCanWithdrawDuringAHaltButCannotSellThroughTheModule() public {
+        nvda.mint(safe, 1e18);
+        vm.prank(guardian);
+        registry.haltAll();
+        Order memory o = _order(0, address(nvda), address(usdg), 1e18);
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        vm.expectRevert(abi.encodeWithSelector(PriceGuard.Halted.selector, address(nvda)));
+        module.ownerSwap(o, p, _route(nvdaPool, address(nvda), address(usdg)));
+        vm.prank(safe);
+        nvda.transfer(owner, 1e18);
+        assertEq(nvda.balanceOf(owner), 1e18);
+    }
+
+    function test_ownerBuyCannotOmitStockFromTheCap() public {
+        spy.mint(safe, 1000e18);
+        Order memory o = _order(0, address(usdg), address(nvda), 100e6);
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        vm.expectPartialRevert(PolicyModule.OverAccountCap.selector);
+        module.ownerSwap(o, p, _route(nvdaPool, address(usdg), address(nvda)));
+    }
+
+    function test_buyDoesNotPublishAccountEquity() public {
+        uint256 id = _grant(_limits());
+        vm.recordLogs();
+        _buy(id, 200);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertNotEq(logs[i].topics[0], keccak256("AccountValued(address,uint256)"));
+        }
     }
 }

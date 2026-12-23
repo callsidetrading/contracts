@@ -63,7 +63,7 @@ contract ForkTest is Test {
         (curators[0], curators[1], curators[2]) =
         (admin, makeAddr("callside fork curator"), makeAddr("callside fork curator 2"));
         SessionCalendar calendar = new SessionCalendar(admin);
-        registry = new UniverseRegistry(curators, admin, 0);
+        registry = new UniverseRegistry(curators, admin, 1 days);
         guard = new PriceGuard(calendar, registry);
         router = new SwapRouter(registry, POOL_MANAGER, WETH);
         quoter = new RouteQuoter(POOL_MANAGER, WETH);

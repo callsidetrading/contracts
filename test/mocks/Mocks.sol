@@ -24,7 +24,7 @@ contract MockIssuer {
 
 /// @notice Behaves like the issuer's stock token behind its beacon: pause, blocklist, oracle pause, and an
 ///         ERC-8056 multiplier that changes displayed amounts and leaves raw balances alone.
-contract MockStockToken is ERC20Permit {
+contract MockStockToken is ERC20, ERC20Permit {
     MockIssuer public immutable ACCESS_CONTROLLED_REGISTRY;
 
     string private _name;

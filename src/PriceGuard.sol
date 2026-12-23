@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {CLOSED, SessionCalendar} from "./SessionCalendar.sol";
-import {UniverseRegistry} from "./UniverseRegistry.sol";
+import {CLOSED, REGULAR, SessionCalendar} from "./SessionCalendar.sol";
+import {ROBINHOOD_MAINNET, UniverseRegistry} from "./UniverseRegistry.sol";
 import {IAggregator, IBeacon, IStockToken} from "./interfaces/IExternal.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
@@ -21,6 +21,8 @@ struct SignedRef {
 ///      from before that.
 contract PriceGuard {
     uint256 public constant HEARTBEAT = 1 days + 10 minutes;
+    uint256 public constant REGULAR_AGE = 1 hours;
+    uint256 public constant OTHER_AGE = 4 hours;
     uint256 public constant VALUATION_AGE = 5 days;
     uint256 public constant SIGNED_REF_AGE = 60;
     uint256 public constant ACTION_LEAD = 10 minutes;
@@ -77,12 +79,14 @@ contract PriceGuard {
 
         uint256 at;
         if (t.feed == address(0) && t.feed247 == address(0)) {
+            if (s == CLOSED || block.chainid == ROBINHOOD_MAINNET) revert NoReference(token);
             (price, at) = _signed(token, ref);
             if (at + SIGNED_REF_AGE < block.timestamp) revert NoReference(token);
         } else {
+            uint256 maxAge = s == REGULAR ? REGULAR_AGE : OTHER_AGE;
             slackBps = registry.feedSlackBps();
-            if (s != CLOSED) (price, at) = _fresh(t.feed, freshAfter);
-            if (price == 0) (price, at) = _fresh(t.feed247, freshAfter);
+            if (s != CLOSED) (price, at) = _fresh(t.feed, freshAfter, maxAge);
+            if (price == 0) (price, at) = _fresh(t.feed247, freshAfter, maxAge);
         }
         if (price == 0 || at < freshAfter) {
             if (changed && effectiveAt == freshAfter) revert MultiplierChange(token, effectiveAt);
@@ -93,16 +97,15 @@ contract PriceGuard {
     function cashPrice(address token) external view returns (uint256 price) {
         UniverseRegistry.Cash memory c = registry.cashInfo(token);
         if (c.feed == address(0)) revert NotListed(token);
-        (price,) = _fresh(c.feed, 0);
+        (price,) = _fresh(c.feed, 0, HEARTBEAT);
         if (price == 0) revert NoReference(token);
     }
 
-    /// @notice Last known value for portfolio maths. Zero when unknown, which tightens the limit per token and loosens
-    ///         the account cap.
+    /// @notice Last known value for portfolio maths. Unknown values block buys while the account holds the asset.
     function valuationPrice(address token) external view returns (uint256) {
         UniverseRegistry.Token memory t = registry.tokenInfo(token);
         if (!t.listed) {
-            (uint256 cash,) = _fresh(registry.cashInfo(token).feed, 0);
+            (uint256 cash,) = _fresh(registry.cashInfo(token).feed, 0, HEARTBEAT);
             return cash;
         }
         (uint256 a, uint256 atA) = _read(t.feed);
@@ -126,16 +129,20 @@ contract PriceGuard {
         return (ref.price, ref.at);
     }
 
-    function _fresh(address feed, uint256 freshAfter) private view returns (uint256, uint256) {
+    function _fresh(address feed, uint256 freshAfter, uint256 maxAge)
+        private
+        view
+        returns (uint256, uint256)
+    {
         (uint256 price, uint256 at) = _read(feed);
-        if (at + HEARTBEAT < block.timestamp || at < freshAfter) return (0, 0);
+        if (at + maxAge < block.timestamp || at < freshAfter) return (0, 0);
         return (price, at);
     }
 
     function _read(address feed) private view returns (uint256, uint256) {
         if (feed == address(0)) return (0, 0);
         (, int256 answer,, uint256 at,) = IAggregator(feed).latestRoundData();
-        if (answer <= 0 || at > block.timestamp) return (0, 0);
+        if (answer <= 0 || at == 0 || at > block.timestamp) return (0, 0);
         return (uint256(answer) * 10 ** (18 - IAggregator(feed).decimals()), at);
     }
 }

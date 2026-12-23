@@ -195,4 +195,43 @@ contract UniverseRegistryTest is Base {
         vm.expectPartialRevert(UniverseRegistry.CallFailed.selector);
         registry.execute(one, n);
     }
+
+    function test_mainnetRequiresDelayAndStockFeeds() public {
+        vm.chainId(4663);
+        address[] memory curators = new address[](3);
+        (curators[0], curators[1], curators[2]) = (curatorA, curatorB, curatorC);
+        vm.expectRevert(UniverseRegistry.BadValue.selector);
+        new UniverseRegistry(curators, guardian, 1 days - 1);
+        UniverseRegistry live = new UniverseRegistry(curators, guardian, 1 days);
+        assertEq(live.delay(), 1 days);
+        _expectFailure(abi.encodeCall(registry.setToken, (address(thin), true, 7, address(0), address(0))));
+    }
+
+    function test_assetsCountEachActiveTokenOnce() public {
+        assertEq(registry.assets().length, 5);
+        _change(abi.encodeCall(registry.setToken, (address(nvda), true, 7, address(nvdaFeed), address(0))));
+        assertEq(registry.assets().length, 5);
+        _change(abi.encodeCall(registry.setToken, (address(nvda), false, 0, address(0), address(0))));
+        _change(abi.encodeCall(registry.setCash, (address(usdg), address(0), 6)));
+        address[] memory assets = registry.assets();
+        assertEq(assets.length, 3);
+        for (uint256 i; i < assets.length; ++i) {
+            assertNotEq(assets[i], address(usdg));
+            assertNotEq(assets[i], address(nvda));
+        }
+    }
+
+    function test_adminRolesCannotBeAbandoned() public {
+        vm.startPrank(admin);
+        vm.expectRevert(bytes4(keccak256("OwnershipRequired()")));
+        agents.renounceOwnership();
+        vm.expectRevert(bytes4(keccak256("OwnershipRequired()")));
+        calendar.renounceOwnership();
+        vm.expectRevert(bytes4(keccak256("OwnershipRequired()")));
+        feeRouter.renounceOwnership();
+        vm.stopPrank();
+        assertEq(agents.owner(), admin);
+        assertEq(calendar.owner(), admin);
+        assertEq(feeRouter.owner(), admin);
+    }
 }

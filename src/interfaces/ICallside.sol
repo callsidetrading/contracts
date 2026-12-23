@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 /// @notice Optional source of fee discounts, expressed in basis points.
-interface ICALLStaking {
+interface IFeeDiscount {
     function feeDiscountBps(address account) external view returns (uint256);
 }
 

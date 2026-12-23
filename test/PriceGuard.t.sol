@@ -30,7 +30,7 @@ contract PriceGuardTest is Base {
     }
 
     function test_staleFeedHolds() public {
-        _warp(vm.getBlockTimestamp() + 1 days + 10 minutes);
+        _warp(vm.getBlockTimestamp() + 1 hours);
         _price(spy);
         _warp(vm.getBlockTimestamp() + 1);
         _expect(spy, _noRef(spy));
@@ -171,5 +171,30 @@ contract PriceGuardTest is Base {
         assertEq(guard.valuationPrice(address(spy)), 600e18);
         _warp(vm.getBlockTimestamp() + 2 days);
         assertEq(guard.valuationPrice(address(spy)), 0);
+    }
+
+    function test_closedSessionRejectsSignedPricesEvenWhenAllowedBySessionMask() public {
+        _change(abi.encodeCall(registry.setToken, (address(thin), true, 15, address(0), address(0))));
+        _warp(SATURDAY);
+        SignedRef memory ref = _signedRef(address(thin), 20e18, SATURDAY);
+        vm.expectRevert(_noRef(thin));
+        guard.stockPrice(address(thin), ref);
+    }
+
+    function test_mainnetNeverTradesOnASingleSignature() public {
+        vm.chainId(4663);
+        SignedRef memory ref = _signedRef(address(thin), 20e18, vm.getBlockTimestamp());
+        vm.expectRevert(_noRef(thin));
+        guard.stockPrice(address(thin), ref);
+    }
+
+    function test_overnightFeedExpiresAfterFourHours() public {
+        uint256 at = WEEKDAY + 10 hours;
+        _warp(at);
+        spyFeed.set(600e8, at);
+        _warp(at + 4 hours);
+        _price(spy);
+        _warp(at + 4 hours + 1);
+        _expect(spy, _noRef(spy));
     }
 }

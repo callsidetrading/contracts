@@ -264,7 +264,7 @@ contract Invariants is Base {
 
     /// @dev The invariants mean nothing if every order reverts, so a fixed run has to fill plenty.
     function test_theAttackerActuallyTrades() public {
-        for (uint256 i = 1; i <= 400; ++i) {
+        for (uint256 i = 1; i <= 800; ++i) {
             uint256 r = uint256(keccak256(abi.encode(i)));
             if (i % 5 == 0) a.restorePool();
             else if (i % 17 == 0) a.pushPool(r);

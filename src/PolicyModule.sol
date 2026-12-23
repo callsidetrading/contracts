@@ -7,7 +7,7 @@ import {PriceGuard, SignedRef} from "./PriceGuard.sol";
 import {SwapRouter} from "./SwapRouter.sol";
 import {TrialRegistry} from "./TrialRegistry.sol";
 import {UniverseRegistry} from "./UniverseRegistry.sol";
-import {IAgentRegistry, ICALLStaking, IFeeRouter} from "./interfaces/ICallside.sol";
+import {IAgentRegistry, IFeeDiscount, IFeeRouter} from "./interfaces/ICallside.sol";
 import {ISafe, IWETH} from "./interfaces/IExternal.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
@@ -44,9 +44,7 @@ struct Order {
 
 /// @param executorSig The grant key's signature over the order and route. Empty when the key itself is the sender.
 /// @param ownerSig Safe-format owner signatures over the order.
-/// @param holdings Tokens to count towards the account's value besides ETH, WETH and the two being traded, ascending.
-///        Leaving one out, or USDG when the order pays in ETH, tightens the limit per token and loosens the account
-///        cap, so whoever builds orders checks the cap against everything held.
+/// @param holdings Reserved for compatibility with existing submitters. The registry supplies the assets.
 struct Proof {
     bytes executorSig;
     bytes ownerSig;
@@ -159,9 +157,6 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         uint256 stockLeft,
         uint8 session
     );
-    /// @param equityUsd Value of ETH, WETH, the two tokens traded and the holdings the order named. A holding it left
-    ///        out, or one without a recent Chainlink price, isn't in here.
-    event AccountValued(address indexed safe, uint256 equityUsd);
     event FollowFeeTaken(
         uint256 indexed grantId, bytes32 indexed agent, address token, uint256 amount, uint256 profitUsd
     );
@@ -357,7 +352,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         uint256 feePips = _execute(order, route, f, session);
 
         if (f.buy) {
-            uint256 equity = _checkCaps(order.safe, proof.holdings, f);
+            uint256 equity = _checkCaps(order.safe, f);
             uint256 held = _usd(_balance(f.stock, order.safe), f.ref, 18);
             uint256 limit = equity * g.maxTokenBps / BPS;
             if (held > limit) revert OverTokenLimit(held, limit);
@@ -403,7 +398,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         (uint8 session,) = guard.session();
         Fill memory f = _open(order, proof.ref);
         _execute(order, route, f, session);
-        if (f.buy && f.stock != address(0)) _checkCaps(order.safe, proof.holdings, f);
+        if (f.buy && f.stock != address(0)) _checkCaps(order.safe, f);
 
         _emitFilled(order, orderHash, f, session);
         return f.amountOut;
@@ -428,9 +423,13 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     /// @return What an account pays per trade after any discount, in hundredths of a basis point.
     function tradingFeePips(address safe) public view returns (uint256) {
         uint256 fee = registry.feeBps() * 100;
-        address staking = registry.staking();
-        if (staking == address(0)) return fee;
-        return fee * (BPS - _min(ICALLStaking(staking).feeDiscountBps(safe), BPS)) / BPS;
+        address discountSource = registry.discountSource();
+        if (discountSource == address(0)) return fee;
+        // A discount is optional. Bound its gas and reject empty or malformed replies as well as reverts.
+        (bool ok, bytes memory data) =
+            discountSource.staticcall{gas: 50_000}(abi.encodeCall(IFeeDiscount.feeDiscountBps, (safe)));
+        if (!ok || data.length != 32) return fee;
+        return fee * (BPS - _min(abi.decode(data, (uint256)), BPS)) / BPS;
     }
 
     function _grant(
@@ -579,38 +578,29 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         if (gap * BPS > inUsd * band) revert OutsideBand(gap * BPS / inUsd, band);
     }
 
-    function _checkCaps(address safe, address[] calldata holdings, Fill memory f)
-        private
-        returns (uint256 equity)
-    {
+    function _checkCaps(address safe, Fill memory f) private view returns (uint256 equity) {
         equity = _usd(_balance(f.stock, safe), f.ref, 18)
-            + _usd(_balance(f.cash, safe), f.cashPrice, _decimals(f.cash))
-            + _equity(safe, holdings, f.stock, f.cash);
+            + _usd(_balance(f.cash, safe), f.cashPrice, _decimals(f.cash));
+
+        address[] memory assets = registry.assets();
+        for (uint256 i; i < assets.length; ++i) {
+            address token = assets[i];
+            if (token == f.stock || token == f.cash || token == weth) continue;
+            uint256 held = _balance(token, safe);
+            if (held != 0) equity += _value(token, held, _decimals(token));
+        }
+        uint256 eth = safe.balance;
+        if (f.cash != weth) eth += _balance(weth, safe);
+        if (eth != 0) equity += _value(weth, eth, 18);
 
         uint256 cap = registry.accountCapUsd();
         if (cap != 0 && equity > cap) revert OverAccountCap(equity);
-        emit AccountValued(safe, equity);
     }
 
-    /// @dev Value of the Safe's ETH, WETH and listed holdings, skipping the two tokens already counted.
-    function _equity(address safe, address[] calldata holdings, address skipA, address skipB)
-        private
-        view
-        returns (uint256 equity)
-    {
-        uint256 wethPrice = guard.valuationPrice(weth);
-        equity = _usd(safe.balance, wethPrice, 18);
-        if (skipB != weth) equity += _usd(_balance(weth, safe), wethPrice, 18);
-
-        address last;
-        for (uint256 i; i < holdings.length; ++i) {
-            address token = holdings[i];
-            if (token <= last) revert BadOrder();
-            last = token;
-            if (token == skipA || token == skipB || token == weth) continue;
-            uint256 price = guard.valuationPrice(token);
-            if (price != 0) equity += _usd(_balance(token, safe), price, _decimals(token));
-        }
+    function _value(address token, uint256 held, uint256 decimals_) private view returns (uint256) {
+        uint256 price = guard.valuationPrice(token);
+        if (price == 0) revert PriceGuard.NoReference(token);
+        return _usd(held, price, decimals_);
     }
 
     /// @dev Tracks what this grant bought and takes the follow fee from the profit on what it sells. Shares that left

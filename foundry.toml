@@ -10,7 +10,7 @@ optimizer_runs = 2000
 no_match_path = "test/fork/*"
 via_ir = true
 # The quoter reverts before it pays, so solc finds the rest of each swap unreachable there.
-ignored_error_codes = ["license", "code-size", "init-code-size", "transient-storage", "unreachable"]
+ignored_error_codes = ["license", "init-code-size", "transient-storage", "unreachable"]
 fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./test/vectors" }, { access = "read", path = "./out" }]
 remappings = [
   "forge-std/=node_modules/forge-std/src/",

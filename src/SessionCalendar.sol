@@ -10,7 +10,7 @@ uint8 constant CLOSED = 8;
 
 /// @notice US equity sessions in New York time. A trading day runs from 20:00 the evening before to 20:00.
 /// @dev The owner lists holidays and early closes, then publishes the year. An unpublished year counts as closed, when
-///      only tokens with a round-the-clock feed or a signed price can trade.
+///      only tokens with a round-the-clock feed can trade.
 contract SessionCalendar is Ownable2Step {
     uint256 private constant DAY = 1 days;
 
@@ -27,6 +27,12 @@ contract SessionCalendar is Ownable2Step {
     event YearPublished(uint256 indexed year);
 
     constructor(address owner_) Ownable(owner_) {}
+
+    error OwnershipRequired();
+
+    function renounceOwnership() public pure override {
+        revert OwnershipRequired();
+    }
 
     function setDays(uint256[] calldata days_, DayKind kind) external onlyOwner {
         for (uint256 i; i < days_.length; ++i) {

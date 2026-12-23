@@ -20,7 +20,7 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
 
     uint256 public constant OPERATIONS_BPS = 8000;
     uint256 public constant TREASURY_BPS = 1000;
-    uint256 public constant REBATES_BPS = 500;
+    uint256 public constant RESERVE_A_BPS = 500;
     uint256 private constant BPS = 10_000;
     uint256 private constant MAX_CONVERT_LOSS_BPS = 200;
 
@@ -29,8 +29,8 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
 
     address public operations;
     address public treasury;
-    address public rebates;
-    address public buyback;
+    address public reserveA;
+    address public reserveB;
 
     SwapRouter public router;
     PriceGuard public guard;
@@ -41,11 +41,11 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
     mapping(bytes32 agent => mapping(address token => uint256)) public agentBalance;
 
     event ModuleSet(address indexed module, bool active);
-    event DestinationsSet(address operations, address treasury, address rebates, address buyback);
+    event DestinationsSet(address operations, address treasury, address reserveA, address reserveB);
     event ConversionSet(SwapRouter router, PriceGuard guard, address keeper);
     event AgentCredited(bytes32 indexed agent, address indexed token, uint256 amount);
     event AgentClaimed(bytes32 indexed agent, address indexed token, address to, uint256 amount);
-    event Routed(uint256 operations, uint256 treasury, uint256 rebates, uint256 buyback);
+    event Routed(uint256 operations, uint256 treasury, uint256 reserveA, uint256 reserveB);
     event Converted(address indexed token, uint256 amountIn, uint256 usdgOut);
 
     error NotModule();
@@ -60,12 +60,18 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
         AgentRegistry agents_,
         address operations_,
         address treasury_,
-        address rebates_,
-        address buyback_
+        address reserveA_,
+        address reserveB_
     ) Ownable(owner_) {
         usdg = usdg_;
         agents = agents_;
-        _setDestinations(operations_, treasury_, rebates_, buyback_);
+        _setDestinations(operations_, treasury_, reserveA_, reserveB_);
+    }
+
+    error OwnershipRequired();
+
+    function renounceOwnership() public pure override {
+        revert OwnershipRequired();
     }
 
     function setModule(address module, bool active) external onlyOwner {
@@ -73,11 +79,11 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
         emit ModuleSet(module, active);
     }
 
-    function setDestinations(address operations_, address treasury_, address rebates_, address buyback_)
+    function setDestinations(address operations_, address treasury_, address reserveA_, address reserveB_)
         external
         onlyOwner
     {
-        _setDestinations(operations_, treasury_, rebates_, buyback_);
+        _setDestinations(operations_, treasury_, reserveA_, reserveB_);
     }
 
     /// @notice Where and by whom fees in other cash are turned into USDG. Until this is set, they stay here.
@@ -112,13 +118,13 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
         if (amount == 0 || amount > routable(address(usdg))) revert BadValue();
         uint256 toOperations = amount * OPERATIONS_BPS / BPS;
         uint256 toTreasury = amount * TREASURY_BPS / BPS;
-        uint256 toRebates = amount * REBATES_BPS / BPS;
-        uint256 toBuyback = amount - toOperations - toTreasury - toRebates;
-        emit Routed(toOperations, toTreasury, toRebates, toBuyback);
+        uint256 toReserveA = amount * RESERVE_A_BPS / BPS;
+        uint256 toReserveB = amount - toOperations - toTreasury - toReserveA;
+        emit Routed(toOperations, toTreasury, toReserveA, toReserveB);
         usdg.safeTransfer(operations, toOperations);
         usdg.safeTransfer(treasury, toTreasury);
-        usdg.safeTransfer(rebates, toRebates);
-        usdg.safeTransfer(buyback, toBuyback);
+        usdg.safeTransfer(reserveA, toReserveA);
+        usdg.safeTransfer(reserveB, toReserveB);
     }
 
     /// @notice Turns fees collected in another cash token into USDG, at no worse than 2% under the reference.
@@ -144,17 +150,17 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
         return IERC20(token).balanceOf(address(this)) - owed[token];
     }
 
-    function _setDestinations(address operations_, address treasury_, address rebates_, address buyback_)
+    function _setDestinations(address operations_, address treasury_, address reserveA_, address reserveB_)
         private
     {
         if (
-            operations_ == address(0) || treasury_ == address(0) || rebates_ == address(0)
-                || buyback_ == address(0)
+            operations_ == address(0) || treasury_ == address(0) || reserveA_ == address(0)
+                || reserveB_ == address(0)
         ) revert BadValue();
         operations = operations_;
         treasury = treasury_;
-        rebates = rebates_;
-        buyback = buyback_;
-        emit DestinationsSet(operations_, treasury_, rebates_, buyback_);
+        reserveA = reserveA_;
+        reserveB = reserveB_;
+        emit DestinationsSet(operations_, treasury_, reserveA_, reserveB_);
     }
 }

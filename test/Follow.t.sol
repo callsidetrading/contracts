@@ -229,8 +229,8 @@ contract FollowTest is Base {
         feeRouter.route(1000e6);
         assertEq(usdg.balanceOf(operations), 800e6);
         assertEq(usdg.balanceOf(treasury), 100e6);
-        assertEq(usdg.balanceOf(rebates), 50e6);
-        assertEq(usdg.balanceOf(buyback), 50e6);
+        assertEq(usdg.balanceOf(reserveA), 50e6);
+        assertEq(usdg.balanceOf(reserveB), 50e6);
         vm.expectRevert(FeeRouter.BadValue.selector);
         feeRouter.route(1);
     }
@@ -240,8 +240,8 @@ contract FollowTest is Base {
         feeRouter.route(19);
         assertEq(usdg.balanceOf(operations), 15);
         assertEq(usdg.balanceOf(treasury), 1);
-        assertEq(usdg.balanceOf(rebates), 0);
-        assertEq(usdg.balanceOf(buyback), 3);
+        assertEq(usdg.balanceOf(reserveA), 0);
+        assertEq(usdg.balanceOf(reserveB), 3);
         assertEq(usdg.balanceOf(address(feeRouter)), 0);
         vm.expectRevert(FeeRouter.BadValue.selector);
         feeRouter.route(0);
@@ -345,6 +345,38 @@ contract FollowTest is Base {
         uint256 before = feeRouter.owed(address(usdg));
         _sell(id, again);
         assertEq(feeRouter.owed(address(usdg)), before, "no profit, no fee");
+    }
+
+    function test_registrationBoundsMetadataByByteLength() public {
+        vm.startPrank(builder);
+        vm.expectRevert(AgentRegistry.BadValue.selector);
+        agents.register(string(new bytes(129)), bytes32(0), payout, "");
+        vm.expectRevert(AgentRegistry.BadValue.selector);
+        agents.register("model", bytes32(0), payout, string(new bytes(2049)));
+        agents.register(string(new bytes(128)), bytes32(0), payout, string(new bytes(2048)));
+        vm.stopPrank();
+    }
+
+    function test_bondTokenMustBeAContract() public {
+        vm.prank(admin);
+        vm.expectRevert(AgentRegistry.BadValue.selector);
+        agents.setBond(payout, 1);
+    }
+
+    function test_mainnetListingStaysClosedUntilFunded() public {
+        vm.chainId(4663);
+        vm.startPrank(builder);
+        bytes32 second = agents.register("model", keccak256("v2"), payout, "");
+        vm.expectRevert(AgentRegistry.WrongState.selector);
+        agents.list(second);
+        vm.stopPrank();
+        _fund(address(usdg), builder, 100e6);
+        vm.prank(admin);
+        agents.setBond(address(usdg), 100e6);
+        vm.startPrank(builder);
+        usdg.approve(address(agents), 100e6);
+        agents.list(second);
+        assertEq(usdg.balanceOf(address(agents)), 100e6);
     }
 }
 

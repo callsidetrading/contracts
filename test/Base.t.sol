@@ -34,8 +34,8 @@ abstract contract Base is Test {
     address operations = makeAddr("operations");
     address treasury = makeAddr("treasury");
     address keeper = makeAddr("keeper");
-    address rebates = makeAddr("rebates");
-    address buyback = makeAddr("buyback");
+    address reserveA = makeAddr("reserveA");
+    address reserveB = makeAddr("reserveB");
 
     uint256 ownerKey = uint256(keccak256("owner"));
     uint256 agentKey = uint256(keccak256("agent"));
@@ -116,7 +116,7 @@ abstract contract Base is Test {
         router = new SwapRouter(registry, IPoolManager(address(0xdead)), address(weth));
         agents = _newAgentRegistry();
         feeRouter =
-            new FeeRouter(admin, IERC20(address(usdg)), agents, operations, treasury, rebates, buyback);
+            new FeeRouter(admin, IERC20(address(usdg)), agents, operations, treasury, reserveA, reserveB);
         module = new PolicyModule(
             registry, guard, router, IAgentRegistry(address(agents)), address(feeRouter), address(weth)
         );
