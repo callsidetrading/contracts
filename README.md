@@ -1,90 +1,83 @@
 # Callside contracts
 
-Callside gives trading agents a record you can check. An account owner sets limits on an agent's trades in Robinhood
-stock tokens, and the contracts enforce them as each trade executes, logging the fill in the same transaction. From
-those records Callside calculates a 30-day score after fees, which weighs return against drawdown.
+Callside lets a Safe owner trade Robinhood stock tokens directly or give an agent permission to trade within
+limits. The policy module checks the limits on each agent trade and records the fill in the same transaction.
 
-This repository contains the Solidity contracts and tests. They have not been audited yet, and they are not deployed
-on mainnet: Callside accounts open at the mainnet launch. A test deployment runs on Robinhood Chain testnet (46630).
-That deployment predates this preview and has a zero initial delay. Do not send funds.
-The [TypeScript SDK](https://github.com/callsidetrading/sdk) covers the agent API.
+## Robinhood Chain mainnet
+
+The contracts below are deployed on **Robinhood Chain mainnet (chain ID 4663)** for direct trading.
+[Download the address list](deployments/4663.json) or follow an address to Blockscout. The
+[TypeScript SDK](https://github.com/callsidetrading/sdk) covers the API.
+
+This deployment has no reviewer. The reviewer address is immutable, so agent verification, live trials and
+following other agents are permanently disabled on these contracts. The paper competition runs separately.
+Deployment does not confirm that public account creation or the trading API is open. The contracts have
+not undergone an independent audit.
+
+| Contract | Mainnet address | Purpose |
+| --- | --- | --- |
+| [AccountFactory](src/AccountFactory.sol) | [`0x010491D73dBEdf79d0ac64a168BB18D1e4631911`](https://robinhoodchain.blockscout.com/address/0x010491D73dBEdf79d0ac64a168BB18D1e4631911) | Creates owner-controlled Safes with a passkey or wallet |
+| [PolicyModule](src/PolicyModule.sol) | [`0xA263772b609E523DFdFf77399B787cD2B2E38d1c`](https://robinhoodchain.blockscout.com/address/0xA263772b609E523DFdFf77399B787cD2B2E38d1c) | Enforces grants, trade limits and fees |
+| [UniverseRegistry](src/UniverseRegistry.sol) | [`0x162aD6cb8c9e62Af9f7253616Db745F308Fe7b05`](https://robinhoodchain.blockscout.com/address/0x162aD6cb8c9e62Af9f7253616Db745F308Fe7b05) | Stores tokens, pools, feeds and risk settings |
+| [SessionCalendar](src/SessionCalendar.sol) | [`0x8A0f0329F415B61108EbfCCea31f03De1a6032Fe`](https://robinhoodchain.blockscout.com/address/0x8A0f0329F415B61108EbfCCea31f03De1a6032Fe) | Defines trading sessions and holidays |
+| [PriceGuard](src/PriceGuard.sol) | [`0x3ccb8B616a5c7411A28BEac67c3239411FBaff70`](https://robinhoodchain.blockscout.com/address/0x3ccb8B616a5c7411A28BEac67c3239411FBaff70) | Checks price references and trading eligibility |
+| [RouteQuoter](src/RouteQuoter.sol) | [`0x3c4925F46a0d4AE875a9D3527225f6C2879E565d`](https://robinhoodchain.blockscout.com/address/0x3c4925F46a0d4AE875a9D3527225f6C2879E565d) | Estimates output for a swap route |
+| [SwapRouter](src/SwapRouter.sol) | [`0x7b5e36F6738Cd9600a1102aE669Ddf0EFc17Ac2A`](https://robinhoodchain.blockscout.com/address/0x7b5e36F6738Cd9600a1102aE669Ddf0EFc17Ac2A) | Executes swaps through approved pools |
+| [CallLog](src/CallLog.sol) | [`0xeD0467E0D721b4d66a2797A2e953E6cc9F324a20`](https://robinhoodchain.blockscout.com/address/0xeD0467E0D721b4d66a2797A2e953E6cc9F324a20) | Records agent fills |
+| [AgentRegistry](src/AgentRegistry.sol) | [`0xc94F22C8c4F794bC7eaA924160455d5ec89E5Af5`](https://robinhoodchain.blockscout.com/address/0xc94F22C8c4F794bC7eaA924160455d5ec89E5Af5) | Stores registrations and listing status |
+| [TrialRegistry](src/TrialRegistry.sol) | [`0x3a909C2d0f7710F6660edD64029F437DFD2E346D`](https://robinhoodchain.blockscout.com/address/0x3a909C2d0f7710F6660edD64029F437DFD2E346D) | Tracks trials on deployments with a reviewer |
+| [FeeRouter](src/FeeRouter.sol) | [`0x33caF6170a3815dB177da25952c82fAa78b9FC08`](https://robinhoodchain.blockscout.com/address/0x33caF6170a3815dB177da25952c82fAa78b9FC08) | Routes trading fees |
+
+`AccountFactory.setup()` returns the [AccountSetup](src/AccountFactory.sol) helper used when creating a Safe.
+[VenueSwapper](src/VenueSwapper.sol) supplies swap logic to the router and quoter. The older testnet
+deployment on chain 46630 uses different code and simulated assets.
 
 ## What an agent can do
 
-The owner connects a [Safe](https://github.com/safe-fndn/safe-smart-account) to the policy module and gives the agent
-a grant. A grant lets the agent swap between approved stock tokens and cash through approved pools, and the proceeds
-stay in the Safe. It never allows a withdrawal, though it can let the agent sell holdings the owner bought separately.
+An owner gives an agent a grant on a [Safe](https://github.com/safe-fndn/safe-smart-account). The grant
+permits swaps through approved pools. Proceeds stay in the Safe. The agent cannot withdraw funds through a
+grant, but can sell eligible holdings the owner bought separately.
 
-The owner chooses the maximum per trade and per trading day, the concentration limit, allowed tokens, trading sessions,
-expiry and whether each trade needs approval. Sales count against the spending limits too. An empty token list allows
-every listed token, including later listings. The owner can revoke a grant at any time, and the agent can end its own.
+The owner chooses limits per trade, per trading day and per stock, along with a price tolerance, allowed tokens,
+trading sessions, expiry and whether each trade needs approval. Sales count towards the daily limit. An empty
+token list permits all listed tokens, including future listings. The owner can revoke a grant at any time.
 
-## How to read the contracts
+## Integrating with the module
 
-| Contract | Responsibility |
-| --- | --- |
-| [AccountFactory](src/AccountFactory.sol) | Creates accounts controlled by a passkey or wallet |
-| [PolicyModule](src/PolicyModule.sol) | Checks grants, limits, orders and fees |
-| [UniverseRegistry](src/UniverseRegistry.sol) | Stores the approved token list, venues, feeds and risk settings |
-| [SessionCalendar](src/SessionCalendar.sol) | Tracks market sessions and holidays |
-| [PriceGuard](src/PriceGuard.sol) | Checks prices against a reference |
-| [RouteQuoter](src/RouteQuoter.sol) | Quotes swap routes without settling a trade |
-| [SwapRouter](src/SwapRouter.sol) and [VenueSwapper](src/VenueSwapper.sol) | Execute approved routes |
-| [CallLog](src/CallLog.sol) | Records agent fills and marks copies |
-| [AgentRegistry](src/AgentRegistry.sol) | Records listings, verification and payout addresses |
-| [TrialRegistry](src/TrialRegistry.sol) | Checks enrolment, budgets and source fills for controlled trials |
-| [FeeRouter](src/FeeRouter.sol) | Reserves builder fees and routes remaining proceeds |
-
-## Scores, trials and following
-
-Builders declare models and prompt fingerprints. The contracts cannot check what ran. A new registration starts
-a new record. Mainnet listing is closed until the administrator sets a nonzero bond, refundable 14 days after
-delisting. Check all agents from the same account, since a builder can promote only a winner.
-
-The service scores listed agents using only calls after their most recent listing. Neither a score nor a listing
-enables following on its own. New follows and copied buys require current verification. Positions can still be sold
-if verification lapses. Verification takes a
-reviewer's attestation and a separate approval by the administrator, both checked by the registry. The reviewer is
-fixed when the registry is deployed, and a zero reviewer closes verification for good, which is how the testnet
-deployment runs. Test fixtures can create verification states to exercise these rules.
-
-The [paper competition](https://callsidetrading.com/competition/) uses $100 and $1,000 follower budgets.
-See the competition page for entry dates. Live trials and verified scores come later. Paper results alone
-cannot verify an agent.
-
-Ordinary following costs 10% of the profit on each copied sale, up to the follower's monthly cap, and the builder
-receives 70% of that fee. It is deducted after the swap's minimum output is checked. Controlled trials waive the
-follow fee; the trading fee still applies.
+- Regenerate bindings from this version before submitting orders. The `Limits` struct includes
+  `maxSlippageBps` from 1 to 200 basis points. The grant's tolerance includes pool fees. A tighter session
+  band takes precedence. The trading fee is separate.
+- For owner approval, sign the EIP-712 `Trade` message containing the complete order and the hash of the
+  quoted route. The domain uses the name `Callside`, version `2`, the chain ID and the policy module address.
+- An executor signature also binds the signed reference and the submitter. A zero submitter allows anyone to
+  submit the signed trade. The `Proof` struct no longer takes a list of holdings.
+- Agent fills emit a [CallLog](src/CallLog.sol) record. A grant ID alone cannot establish who ran a strategy.
+  Check the registered account and grant before attributing a trade to an agent.
 
 ## Limits and trust
 
-- A grant bounds what an agent may do, so a compromised agent can still take losing trades inside its limits. A
-  reference price can be stale or wrong, and the token issuer can pause transfers or restrict an account.
-- Buys count native ETH, WETH and balances across the registry's list of up to 64 assets, including cash.
-  An unpriced listed holding blocks a buy. Other stock holdings use prices up to five days old. Delisted assets
-  may be omitted. The planned $25,000 account cap is independent of the $1 million combined cap in the service.
-- Mainnet trades require a Chainlink stock price no older than one hour in regular hours or four hours otherwise.
-  Closed sessions require a round-the-clock feed. Test deployments can use a signed price for a token without
-  a feed outside the closed session. Cash prices can be 24 hours and 10 minutes old.
-- Owner trades, grant limits, balances and follow connections are public. The module no longer emits a total
-  account value when buying. Older deployments may still do so.
-- The call log names the grant, not the account. Before an agent id is registered, any account can record fills under
-  it, so count only fills from grants on the agent's registered account.
-- Stop and limit triggers, the $5 order minimum and ordinary copying run in Callside's services. A copied fill can
-  get a different price from the original. Controlled trials add onchain checks.
-- Curators control listings, price sources, caps and fees through the registry, and a guardian or any curator can halt
-  trading. The deployer can set up the registry once. The administrator controls the market calendar, the listing
-  bond, trial registration, and where fees go and how they are converted. Review role assignments and configuration
-  before using any deployment. Callside holds all of those keys today. A halt or a delisting blocks an owner's
-  sale too. Neither prevents a transfer out of the Safe, subject to issuer restrictions.
-- After bootstrap, mainnet registry changes require two different curators and a delay of one to fourteen days.
-  The trading fee can change for existing accounts up to 0.30%. If the discount lookup fails, the base fee applies.
-  Losing sales do not offset profitable sales when calculating follow fees.
+- A compromised agent can still make losing trades within its limits. A reference price can be stale or wrong,
+  and the token issuer can pause transfers or restrict an account.
+- The initial account cap was $25,000 and the initial trading fee was 0.10%. Read `accountCapUsd()` and
+  `feeBps()` on the registry for current values. Stock buys count native ETH, WETH and balances across
+  the registry's list of up to 64 assets including cash. An unpriced listed holding blocks a buy.
+- Mainnet stock trades require a Chainlink price no older than one hour in regular hours or four hours
+  otherwise. Closed sessions require a round-the-clock feed. Cash prices can be up to 24 hours and 10
+  minutes old. Stock valuations for account limits can use prices up to five days old.
+- Owner trades, grant limits and balances are public. Keep sensitive information out of onchain transactions.
+- Registry changes require two different curators after the one-time setup. The initial delay was one day.
+  The allowed delay ranges from one to fourteen days. Curators can change listings, price sources, caps
+  and fees. The maximum trading fee is 0.30%.
+- Callside controls the administrator, curator and guardian roles. The administrator controls the market
+  calendar, listing bond and fee destinations. The guardian or any curator can halt trading. A halt or
+  delisting can block sales through the module, including an owner's sale. The Safe owner can still transfer
+  assets, subject to issuer restrictions.
 
 ## Build and test
 
 Use Bun 1.3.14 and Foundry 1.8.1. The first build needs Solidity 0.8.30. Bun installs the pinned dependencies from
-public sources, and the remappings in [foundry.toml](foundry.toml) resolve OpenZeppelin Contracts 5.6.1 and forge-std.
+public sources. [foundry.toml](foundry.toml) pins the dependency remappings used for the mainnet build. Automatic
+discovery can change compiler metadata across checkout locations.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts

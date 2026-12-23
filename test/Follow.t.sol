@@ -271,16 +271,17 @@ contract FollowTest is Base {
         assertApproxEqRel(usdg.balanceOf(address(feeRouter)), 3000e6, 0.002e18);
     }
 
-    function test_convertLosesTwoPercentAtMost() public {
+    /// @dev A pool at $2,986 pays 0.52% under the $3,000 reference after its 0.05% fee, and one at $2,987 pays 0.48% under.
+    function test_convertLosesHalfAPercentAtMost() public {
         _fund(address(weth), address(feeRouter), 1 ether);
         bytes memory route = _route(wethPool, address(weth), address(usdg));
         vm.startPrank(keeper);
-        _setPool(wethPool, address(weth), 2941e18, address(usdg), 1e18, 50_000_000e18);
+        _setPool(wethPool, address(weth), 2986e18, address(usdg), 1e18, 50_000_000e18);
         vm.expectRevert(FeeRouter.BadPrice.selector);
         feeRouter.convert(address(weth), 1 ether, route);
-        _setPool(wethPool, address(weth), 2942e18, address(usdg), 1e18, 50_000_000e18);
+        _setPool(wethPool, address(weth), 2987e18, address(usdg), 1e18, 50_000_000e18);
         feeRouter.convert(address(weth), 1 ether, route);
-        assertGe(usdg.balanceOf(address(feeRouter)), 2940e6);
+        assertGe(usdg.balanceOf(address(feeRouter)), 2985e6);
     }
 
     function test_convertNeverTouchesAgentBalances() public {

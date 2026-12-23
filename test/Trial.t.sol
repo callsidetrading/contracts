@@ -34,7 +34,7 @@ abstract contract TrialFixture is Base {
     }
 
     function _terms() internal pure returns (Limits memory) {
-        return Limits(1000e18, 3000e18, 10_000, ALL_OPEN, EXPIRY, false);
+        return Limits(1000e18, 3000e18, 10_000, 200, ALL_OPEN, EXPIRY, false);
     }
 
     function _invite(address participant, uint96 budget, Limits memory limits) internal {
@@ -86,6 +86,10 @@ abstract contract TrialFixture is Base {
 }
 
 contract TrialTest is TrialFixture {
+    function _newAgentRegistry() internal override returns (AgentRegistry) {
+        return new AgentRegistry(admin, makeAddr("trial reviewer"));
+    }
+
     function test_pilotOwnerCannotVerifyEvenAfterLiveTrading() public {
         _start();
         bytes32 buy = _source(true, 100e6);
@@ -437,9 +441,10 @@ contract TrialTest is TrialFixture {
         uint256 id = _join(safe, BUDGET, _terms());
         uint256 got = _buy(id, 100);
         Order memory o = _order(0, address(nvda), address(usdg), got);
+        bytes memory route = _route(nvdaPool, o.tokenIn, o.tokenOut);
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
-        module.ownerSwap(o, p, _route(nvdaPool, o.tokenIn, o.tokenOut));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
+        module.ownerSwap(o, p, route);
         assertTrue(module.getGrant(id).revoked);
         assertEq(nvda.balanceOf(safe), 0);
         vm.expectRevert(PolicyModule.GrantInactive.selector);

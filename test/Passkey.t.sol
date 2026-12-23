@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {AgentRegistry} from "../src/AgentRegistry.sol";
 import {Limits, Order, PolicyModule, Proof} from "../src/PolicyModule.sol";
 import {TrialRegistry} from "../src/TrialRegistry.sol";
 import {Base} from "./Base.t.sol";
@@ -43,6 +44,10 @@ contract PasskeyTest is Base {
 
     address signer;
     address account;
+
+    function _newAgentRegistry() internal override returns (AgentRegistry) {
+        return new AgentRegistry(admin, makeAddr("trial reviewer"));
+    }
 
     function setUp() public override {
         vm.setEvmVersion("osaka"); // brings the P-256 precompile at 0x100, as on Robinhood Chain
@@ -100,19 +105,19 @@ contract PasskeyTest is Base {
         Proof memory p;
         bytes memory route = _route(nvdaPool, address(usdg), address(nvda));
 
-        p.ownerSig = _passkeySign(uint256(keccak256("someone else")), module.hashOrder(o));
+        p.ownerSig = _passkeySign(uint256(keccak256("someone else")), _trade(o, route));
         vm.prank(agent);
         vm.expectRevert("GS024");
         module.swap(o, p, route);
 
-        p.ownerSig = _passkeySign(PASSKEY, module.hashOrder(o));
+        p.ownerSig = _passkeySign(PASSKEY, _trade(o, route));
         vm.prank(agent);
         module.swap(o, p, route);
         assertGt(nvda.balanceOf(account), 1.4e18);
 
         _exec(address(module), abi.encodeCall(module.revoke, (id)));
         o.nonce++;
-        p.ownerSig = _passkeySign(PASSKEY, module.hashOrder(o));
+        p.ownerSig = _passkeySign(PASSKEY, _trade(o, route));
         vm.prank(agent);
         vm.expectRevert(PolicyModule.GrantInactive.selector);
         module.swap(o, p, route);
@@ -143,12 +148,12 @@ contract PasskeyTest is Base {
         Proof memory p;
         bytes memory route = _route(nvdaPool, o.tokenIn, o.tokenOut);
         p.executorSig = _sign(agentKey, _execution(module.hashOrder(o), route));
-        p.ownerSig = _passkeySign(PASSKEY, module.hashOrder(o));
+        p.ownerSig = _passkeySign(PASSKEY, _trade(o, route));
         assertGt(module.swap(o, p, route), 0);
 
         o.nonce++;
         p.executorSig = _sign(agentKey, _execution(module.hashOrder(o), route));
-        p.ownerSig = _passkeySign(PASSKEY, module.hashOrder(o));
+        p.ownerSig = _passkeySign(PASSKEY, _trade(o, route));
         _exec(address(module), abi.encodeCall(module.revoke, (grantId)));
         vm.expectRevert(PolicyModule.GrantInactive.selector);
         module.swap(o, p, route);

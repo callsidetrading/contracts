@@ -25,6 +25,8 @@ contract AccountFactory {
 
     event AccountCreated(address indexed safe, address indexed owner, uint256 salt);
 
+    error UnexpectedAccount(address created);
+
     constructor(
         ISafeProxyFactory proxyFactory_,
         address singleton_,
@@ -72,7 +74,8 @@ contract AccountFactory {
     function _create(address owner, uint256 salt) private returns (address safe) {
         safe = predict(owner, salt);
         if (safe.code.length != 0) return safe;
-        proxyFactory.createProxyWithNonce(singleton, _initializer(owner), salt);
+        address created = proxyFactory.createProxyWithNonce(singleton, _initializer(owner), salt);
+        if (created != safe) revert UnexpectedAccount(created);
         emit AccountCreated(safe, owner, salt);
     }
 

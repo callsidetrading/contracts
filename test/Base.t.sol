@@ -113,10 +113,10 @@ abstract contract Base is Test {
         (curators[0], curators[1], curators[2]) = (curatorA, curatorB, curatorC);
         registry = new UniverseRegistry(curators, guardian, 1 days);
         guard = new PriceGuard(calendar, registry);
-        router = new SwapRouter(registry, IPoolManager(address(0xdead)), address(weth));
         agents = _newAgentRegistry();
         feeRouter =
             new FeeRouter(admin, IERC20(address(usdg)), agents, operations, treasury, reserveA, reserveB);
+        router = new SwapRouter(registry, IPoolManager(address(0xdead)), address(weth), address(feeRouter));
         module = new PolicyModule(
             registry, guard, router, IAgentRegistry(address(agents)), address(feeRouter), address(weth)
         );
@@ -246,6 +246,7 @@ abstract contract Base is Test {
             maxTradeUsd: 250e18,
             maxDayUsd: 1000e18,
             maxTokenBps: 2500,
+            maxSlippageBps: 200,
             sessions: ALL_OPEN,
             expiry: uint40(vm.getBlockTimestamp() + 30 days),
             approveEach: false
@@ -300,19 +301,70 @@ abstract contract Base is Test {
     }
 
     function _execution(bytes32 orderHash, bytes memory route) internal view returns (bytes32) {
-        bytes32 domain = keccak256(
+        return _execution(orderHash, route, bytes32(0), address(0));
+    }
+
+    function _execution(bytes32 orderHash, bytes memory route, bytes32 ref, address submitter)
+        internal
+        view
+        returns (bytes32)
+    {
+        bytes32 execution = keccak256(
+            abi.encode(
+                keccak256("Execution(bytes32 order,bytes32 route,bytes32 ref,address submitter)"),
+                orderHash,
+                keccak256(route),
+                ref,
+                submitter
+            )
+        );
+        return keccak256(abi.encodePacked(hex"1901", _domain(), execution));
+    }
+
+    /// @dev What an owner signs: the order and the route it takes.
+    function _trade(Order memory o, bytes memory route) internal view returns (bytes32) {
+        bytes32 order = keccak256(
+            abi.encode(
+                module.ORDER_TYPEHASH(),
+                o.grantId,
+                o.safe,
+                o.tokenIn,
+                o.tokenOut,
+                o.amountIn,
+                o.minOut,
+                o.thesisHash,
+                o.nonce,
+                o.deadline
+            )
+        );
+        bytes32 trade = keccak256(
+            abi.encode(
+                keccak256(
+                    "Trade(Order order,bytes32 route)Order(uint256 grantId,address safe,address tokenIn,address tokenOut,uint256 amountIn,uint256 minOut,bytes32 thesisHash,uint256 nonce,uint256 deadline)"
+                ),
+                order,
+                keccak256(route)
+            )
+        );
+        return keccak256(abi.encodePacked(hex"1901", _domain(), trade));
+    }
+
+    function _domain() internal view returns (bytes32) {
+        return keccak256(
             abi.encode(
                 keccak256(
                     "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
                 ),
                 keccak256("Callside"),
-                keccak256("1"),
+                keccak256("2"),
                 block.chainid,
                 address(module)
             )
         );
-        bytes32 execution = keccak256(abi.encode(module.EXECUTION_TYPEHASH(), orderHash, keccak256(route)));
-        return keccak256(abi.encodePacked(hex"1901", domain, execution));
+    }
+
+    function _refHash(SignedRef memory r) internal pure returns (bytes32) {
+        return keccak256(abi.encode(r.token, r.price, r.at));
     }
 
     function _sign(uint256 key, bytes32 digest) internal pure returns (bytes memory) {

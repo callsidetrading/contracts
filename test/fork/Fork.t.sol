@@ -65,10 +65,10 @@ contract ForkTest is Test {
         SessionCalendar calendar = new SessionCalendar(admin);
         registry = new UniverseRegistry(curators, admin, 1 days);
         guard = new PriceGuard(calendar, registry);
-        router = new SwapRouter(registry, POOL_MANAGER, WETH);
-        quoter = new RouteQuoter(POOL_MANAGER, WETH);
         AgentRegistry agents = new AgentRegistry(admin, address(0));
         FeeRouter fees = new FeeRouter(admin, IERC20(USDG), agents, admin, admin, admin, admin);
+        router = new SwapRouter(registry, POOL_MANAGER, WETH, address(fees));
+        quoter = new RouteQuoter(POOL_MANAGER, WETH);
         module =
             new PolicyModule(registry, guard, router, IAgentRegistry(address(agents)), address(fees), WETH);
         AccountFactory factory = new AccountFactory(
@@ -88,7 +88,7 @@ contract ForkTest is Test {
 
         safe = factory.createWithWallet(admin, 0);
         Limits memory l =
-            Limits(1000e18, 10_000e18, 10_000, 15, uint40(vm.getBlockTimestamp() + 1 days), false);
+            Limits(1000e18, 10_000e18, 10_000, 200, 15, uint40(vm.getBlockTimestamp() + 1 days), false);
         vm.prank(safe);
         grantId = module.grant(agent, "fork", l, new address[](0));
         deal(USDG, safe, 5000e6);
@@ -173,8 +173,28 @@ contract ForkTest is Test {
         _roundTrip(2);
     }
 
-    function test_metric() public {
-        _roundTrip(3);
+    function test_metricExecutionOrConfirmedPause() public {
+        Hop[6] memory hops = _hops();
+        Hop[][] memory paths = new Hop[][](2);
+        uint256[] memory amounts = new uint256[](2);
+        for (uint256 i; i < 2; ++i) {
+            paths[i] = new Hop[](1);
+            paths[i][0] = i == 0 ? hops[3] : hops[0];
+            amounts[i] = 20e6 - 20e6 * 10 / 10_000;
+        }
+        uint256[] memory quotes = quoter.quoteMany(paths, amounts);
+        if (quotes[0] != 0) {
+            _roundTrip(3);
+            return;
+        }
+
+        // A zero quote alone could also mean a broken integration.
+        vm.expectRevert(bytes4(keccak256("PoolPaused()")));
+        _swap(hops[3], 20e6);
+        assertEq(IERC20(USDG).balanceOf(safe), 5000e6);
+        assertGt(quotes[1], 0);
+        console.log("Metric paused. Testing a new Uniswap v3 order.");
+        _roundTrip(0);
     }
 
     function test_uniswapV4() public {

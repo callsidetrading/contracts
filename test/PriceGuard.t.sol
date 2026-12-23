@@ -166,6 +166,16 @@ contract PriceGuardTest is Base {
         _expect(spy, _noRef(spy));
     }
 
+    function test_zeroTimestampIsInvalidEvenInsideTheFreshnessWindow() public {
+        vm.warp(1 hours);
+        spyFeed.set(600e8, 0);
+        usdgFeed.set(1e8, 0);
+        assertEq(guard.valuationPrice(address(spy)), 0);
+        assertEq(guard.valuationPrice(address(usdg)), 0);
+        vm.expectRevert(abi.encodeWithSelector(PriceGuard.NoReference.selector, address(usdg)));
+        guard.cashPrice(address(usdg));
+    }
+
     function test_valuationOutlivesTheSession() public {
         _warp(vm.getBlockTimestamp() + 4 days);
         assertEq(guard.valuationPrice(address(spy)), 600e18);

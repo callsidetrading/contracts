@@ -121,6 +121,7 @@ contract TrialRegistry {
         uint40 expiresAt,
         uint16 maxFeeBps
     ) external onlyOperator {
+        if (agents.reviewer() == address(0)) revert InvalidTrial();
         if (
             trialId == 0 || trials[trialId].agent != 0 || agent == 0 || !agents.isListed(agent)
                 || rulesHash == 0 || startsAt < block.timestamp || buyUntil <= startsAt

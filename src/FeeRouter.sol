@@ -13,7 +13,7 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 
 /// @notice Receives trading and follow fees and reserves each builder's share. The remaining split is 80/10/5/5
 ///         between operations, treasury and two reserved destinations. The treasury receives the last two shares
-///         until those destinations are assigned. The keeper can convert other cash into USDG at most 2% below
+///         until those destinations are assigned. The keeper can convert other cash into USDG at most 0.5% below
 ///         the reference.
 contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
@@ -22,7 +22,7 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
     uint256 public constant TREASURY_BPS = 1000;
     uint256 public constant RESERVE_A_BPS = 500;
     uint256 private constant BPS = 10_000;
-    uint256 private constant MAX_CONVERT_LOSS_BPS = 200;
+    uint256 private constant MAX_CONVERT_LOSS_BPS = 50;
 
     IERC20 public immutable usdg;
     AgentRegistry public immutable agents;
@@ -127,7 +127,7 @@ contract FeeRouter is IFeeRouter, Ownable2Step, ReentrancyGuardTransient {
         usdg.safeTransfer(reserveB, toReserveB);
     }
 
-    /// @notice Turns fees collected in another cash token into USDG, at no worse than 2% under the reference.
+    /// @notice Turns fees collected in another cash token into USDG, at no worse than 0.5% under the reference.
     function convert(address token, uint256 amountIn, bytes calldata route_) external nonReentrant {
         if (msg.sender != keeper && msg.sender != owner()) revert NotKeeper();
         if (token == address(usdg) || amountIn == 0 || amountIn > routable(token)) {

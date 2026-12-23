@@ -105,11 +105,11 @@ contract PriceGuard {
     function valuationPrice(address token) external view returns (uint256) {
         UniverseRegistry.Token memory t = registry.tokenInfo(token);
         if (!t.listed) {
-            (uint256 cash,) = _fresh(registry.cashInfo(token).feed, 0, HEARTBEAT);
-            return cash;
+            (uint256 cash, uint256 at_) = _tryRead(registry.cashInfo(token).feed);
+            return at_ + HEARTBEAT < block.timestamp ? 0 : cash;
         }
-        (uint256 a, uint256 atA) = _read(t.feed);
-        (uint256 b, uint256 atB) = _read(t.feed247);
+        (uint256 a, uint256 atA) = _tryRead(t.feed);
+        (uint256 b, uint256 atB) = _tryRead(t.feed247);
         (uint256 price, uint256 at) = atB > atA ? (b, atB) : (a, atA);
         return at + VALUATION_AGE < block.timestamp ? 0 : price;
     }
@@ -137,6 +137,19 @@ contract PriceGuard {
         (uint256 price, uint256 at) = _read(feed);
         if (at + maxAge < block.timestamp || at < freshAfter) return (0, 0);
         return (price, at);
+    }
+
+    /// @dev `_read` for valuation only: a feed that reverts gives no price instead of an error.
+    function _tryRead(address feed) private view returns (uint256, uint256) {
+        if (feed == address(0)) return (0, 0);
+        try IAggregator(feed).latestRoundData() returns (uint80, int256 answer, uint256, uint256 at, uint80) {
+            try IAggregator(feed).decimals() returns (uint8 d) {
+                if (answer > 0 && at > 0 && at <= block.timestamp && d <= 18) {
+                    return (uint256(answer) * 10 ** (18 - d), at);
+                }
+            } catch {}
+        } catch {}
+        return (0, 0);
     }
 
     function _read(address feed) private view returns (uint256, uint256) {

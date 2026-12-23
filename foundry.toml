@@ -12,9 +12,13 @@ via_ir = true
 # The quoter reverts before it pays, so solc finds the rest of each swap unreachable there.
 ignored_error_codes = ["license", "init-code-size", "transient-storage", "unreachable"]
 fs_permissions = [{ access = "read-write", path = "./deployments" }, { access = "read", path = "./test/vectors" }, { access = "read", path = "./out" }]
+# Automatic dependency discovery embeds checkout-specific paths in the Solidity metadata.
+auto_detect_remappings = false
 remappings = [
-  "forge-std/=node_modules/forge-std/src/",
   "@openzeppelin/contracts/=node_modules/@openzeppelin/contracts/",
+  "@openzeppelin/=node_modules/@openzeppelin/",
+  "@safe-global/=node_modules/@safe-global/",
+  "forge-std/=node_modules/forge-std/src/",
 ]
 
 [lint]

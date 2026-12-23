@@ -3,8 +3,8 @@ pragma solidity ^0.8.28;
 
 import {RouteQuoter} from "../src/RouteQuoter.sol";
 import {Split, SwapRouter} from "../src/SwapRouter.sol";
-import {Hop, VENUE_UNISWAP_V3, VENUE_UNISWAP_V4, VenueSwapper} from "../src/VenueSwapper.sol";
-import {IPoolManager, PoolKey} from "../src/interfaces/IExternal.sol";
+import {Hop, VENUE_METRIC, VENUE_UNISWAP_V3, VENUE_UNISWAP_V4, VenueSwapper} from "../src/VenueSwapper.sol";
+import {IMetricPool, IPoolManager, PoolKey} from "../src/interfaces/IExternal.sol";
 import {Base} from "./Base.t.sol";
 import {MockPoolManager, MockV3Pool, ShallowV3Pool} from "./mocks/Mocks.sol";
 
@@ -129,6 +129,32 @@ contract SwapRouterTest is Base {
         assertEq(out[1], out[2]);
     }
 
+    function test_pausedMetricDoesNotSuppressAnAlternativeQuote() public {
+        RouteQuoter quoter = new RouteQuoter(IPoolManager(address(0xdead)), address(weth));
+        address metric = makeAddr("metric");
+        vm.mockCall(
+            metric,
+            abi.encodeCall(IMetricPool.getImmutables, ()),
+            abi.encode(address(1), address(nvda), address(usdg))
+        );
+        vm.mockCallRevert(
+            metric, abi.encodePacked(IMetricPool.swap.selector), abi.encodeWithSignature("PoolPaused()")
+        );
+        Hop[][] memory paths = new Hop[][](2);
+        paths[0] = new Hop[](1);
+        paths[0][0] = Hop(VENUE_METRIC, metric, address(usdg), address(nvda), "");
+        paths[1] = new Hop[](1);
+        paths[1][0] = Hop(VENUE_UNISWAP_V3, address(nvdaPool), address(usdg), address(nvda), "");
+        uint256[] memory amounts = new uint256[](2);
+        amounts[0] = amounts[1] = 20e6;
+        uint256 healthy = quoter.quote(paths[1], amounts[1]);
+        assertGt(healthy, 0);
+        vm.expectCall(metric, abi.encodePacked(IMetricPool.swap.selector));
+        uint256[] memory out = quoter.quoteMany(paths, amounts);
+        assertEq(out[0], 0);
+        assertEq(out[1], healthy);
+    }
+
     function test_quoterMatchesTheSwap() public {
         RouteQuoter quoter = new RouteQuoter(IPoolManager(address(0xdead)), address(weth));
         Hop[] memory hops = new Hop[](2);
@@ -159,7 +185,7 @@ contract UniswapV4Test is Base {
 
     function setUp() public override {
         super.setUp();
-        router = new SwapRouter(registry, IPoolManager(address(manager)), address(weth));
+        router = new SwapRouter(registry, IPoolManager(address(manager)), address(weth), address(feeRouter));
         ethUsdg = PoolKey(address(0), address(usdg), 500, 10, address(0));
         ethNvda = PoolKey(address(0), address(nvda), 0x800000, 10, address(0)); // a pool with a dynamic fee
         manager.set(ethUsdg, 1e18, 3000e6, 500);

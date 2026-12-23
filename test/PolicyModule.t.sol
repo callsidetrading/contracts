@@ -143,14 +143,16 @@ contract PolicyModuleTest is Base {
         vm.expectRevert(PolicyModule.OwnerApprovalRequired.selector);
         module.swap(o, p, route);
 
-        p.ownerSig = _sign(agentKey, module.hashOrder(o));
+        p.ownerSig = _sign(agentKey, _trade(o, route));
         vm.expectRevert("GS026");
         module.swap(o, p, route);
 
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         Order memory bigger = _order(id, address(usdg), address(nvda), 101e6);
         vm.expectRevert("GS026");
         module.swap(bigger, p, route);
+        vm.expectRevert("GS026");
+        module.swap(o, p, _route(nvdaWethPool, address(usdg), address(nvda)));
 
         module.swap(o, p, route);
         vm.expectRevert(PolicyModule.OrderUsed.selector);
@@ -162,9 +164,9 @@ contract PolicyModuleTest is Base {
         l.approveEach = true;
         uint256 id = _grant(l);
         Order memory o = _order(id, address(usdg), address(nvda), 100e6);
-        Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
         bytes memory route = _route(nvdaPool, address(usdg), address(nvda));
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.warp(vm.getBlockTimestamp() + 61);
         vm.prank(agent);
         vm.expectRevert(PolicyModule.OrderExpired.selector);
@@ -230,11 +232,8 @@ contract PolicyModuleTest is Base {
         module.swap(o, _noProof(), _route(nvdaPool, address(usdg), address(nvda)));
 
         spy.mint(safe, 20e18);
-        Proof memory p;
-        p.holdings = new address[](1);
-        p.holdings[0] = address(spy);
         vm.prank(agent);
-        module.swap(o, p, _route(nvdaPool, address(usdg), address(nvda)));
+        module.swap(o, _noProof(), _route(nvdaPool, address(usdg), address(nvda)));
     }
 
     function test_emptyHoldingsCannotBypassTheAccountCap() public {
@@ -308,9 +307,14 @@ contract PolicyModuleTest is Base {
         _expectBuyRevert(id, 100, abi.encodeWithSelector(PolicyModule.GrantInactive.selector));
     }
 
+    /// @dev Robinhood Chain keeps Ethereum's limit on the size of deployed code.
+    function test_moduleFitsTheCodeSizeLimit() public view {
+        assertLe(address(module).code.length, 24_576);
+    }
+
     function test_badLimitsAreRefused() public {
-        Limits[7] memory bad;
-        for (uint256 i; i < 7; ++i) {
+        Limits[9] memory bad;
+        for (uint256 i; i < 9; ++i) {
             bad[i] = _limits();
         }
         bad[0].maxTradeUsd = 0;
@@ -320,7 +324,9 @@ contract PolicyModuleTest is Base {
         bad[4].sessions = 0;
         bad[5].expiry = uint40(vm.getBlockTimestamp());
         bad[6].expiry = uint40(vm.getBlockTimestamp() + 366 days);
-        for (uint256 i; i < 7; ++i) {
+        bad[7].maxSlippageBps = 0;
+        bad[8].maxSlippageBps = 201;
+        for (uint256 i; i < 9; ++i) {
             vm.prank(safe);
             vm.expectRevert(PolicyModule.BadLimits.selector);
             module.grant(agent, "a", bad[i], new address[](0));
@@ -346,18 +352,22 @@ contract PolicyModuleTest is Base {
         module.swap(o, _noProof(), _route(nvdaPool, address(usdg), address(nvda)));
     }
 
-    /// @dev With a pool fee of 1% or more the band is 0.75% + 0.5% + 1%. These fills come out at 2.2% and 2.3%.
+    /// @dev With a pool fee of 1% or more the band is 0.75% + 0.5% + 1%. These fills come out at 2.2% and 2.3%. The
+    ///      owner trades here, as a grant's tolerance of at most 2% would cap the band.
     function test_poolFeeWidensTheBandByOnePercentAtMost() public {
-        uint256 id = _grant(_limits());
         MockV3Pool one = _pool(address(nvda), 143.7e18, address(usdg), 1e18, 10_000, 5_000_000e18);
         MockV3Pool two = _pool(address(nvda), 142.5e18, address(usdg), 1e18, 20_000, 5_000_000e18);
         _change(_allow(one));
         _change(_allow(two));
-        Order memory o = _order(id, address(usdg), address(nvda), 100e6);
-        vm.startPrank(agent);
+        Order memory o = _order(0, address(usdg), address(nvda), 100e6);
+        bytes memory route = _route(two, o.tokenIn, o.tokenOut);
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectPartialRevert(PolicyModule.OutsideBand.selector);
-        module.swap(o, _noProof(), _route(two, o.tokenIn, o.tokenOut));
-        module.swap(o, _noProof(), _route(one, o.tokenIn, o.tokenOut));
+        module.ownerSwap(o, p, route);
+        route = _route(one, o.tokenIn, o.tokenOut);
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
+        module.ownerSwap(o, p, route);
     }
 
     /// @dev The same 1.7% is outside the band of 1.3% in USDG and inside the 1.8% in ETH.
@@ -465,10 +475,11 @@ contract PolicyModuleTest is Base {
         _sell(id, 1e18);
 
         o = _order(0, address(usdg), address(nvda), 100e6);
+        bytes memory route = _route(nvdaPool, address(usdg), address(nvda));
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectPartialRevert(PolicyModule.OverAccountCap.selector);
-        module.ownerSwap(o, p, _route(nvdaPool, address(usdg), address(nvda)));
+        module.ownerSwap(o, p, route);
     }
 
     /// @dev A grant can be made under an id before anyone registers it. Once someone does, it is theirs alone.
@@ -492,17 +503,18 @@ contract PolicyModuleTest is Base {
         vm.prank(guardian);
         registry.haltAll();
         Order memory o = _order(0, address(usdg), address(weth), 100e6);
+        bytes memory route = _route(wethPool, address(usdg), address(weth));
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectRevert(abi.encodeWithSelector(PriceGuard.Halted.selector, address(weth)));
-        module.ownerSwap(o, p, _route(wethPool, address(usdg), address(weth)));
+        module.ownerSwap(o, p, route);
     }
 
     function test_ownerSwapSkipsAgentLimitsNotThePriceCheck() public {
         Order memory o = _order(0, address(usdg), address(nvda), 5000e6);
-        Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
         bytes memory route = _route(nvdaPool, address(usdg), address(nvda));
+        Proof memory p;
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.recordLogs();
         module.ownerSwap(o, p, route);
         assertGt(nvda.balanceOf(safe), 35e18);
@@ -510,16 +522,17 @@ contract PolicyModuleTest is Base {
 
         _setPool(nvdaPool, address(nvda), 150e18, address(usdg), 1e18, 5_000_000e18);
         o = _order(0, address(usdg), address(nvda), 100e6);
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectPartialRevert(PolicyModule.OutsideBand.selector);
         module.ownerSwap(o, p, route);
     }
 
     function test_ownerCanConvertCash() public {
         Order memory o = _order(0, address(usdg), address(weth), 3000e6);
+        bytes memory route = _route(wethPool, address(usdg), address(weth));
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
-        module.ownerSwap(o, p, _route(wethPool, address(usdg), address(weth)));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
+        module.ownerSwap(o, p, route);
         assertApproxEqRel(weth.balanceOf(safe), 1 ether, 0.003e18);
     }
 
@@ -583,7 +596,7 @@ contract PolicyModuleTest is Base {
 
         o.grantId = 0;
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectRevert(PolicyModule.BadOrder.selector);
         module.ownerSwap(o, p, route);
     }
@@ -652,7 +665,7 @@ contract PolicyModuleTest is Base {
         Order memory o = _order(id, address(nvda), address(usdg), shares);
         Order memory mine = _order(0, address(nvda), address(usdg), shares);
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(mine));
+        p.ownerSig = _sign(ownerKey, _trade(mine, route));
         bytes memory halted = abi.encodeWithSelector(PriceGuard.Halted.selector, address(nvda));
 
         vm.prank(curatorC);
@@ -730,9 +743,10 @@ contract PolicyModuleTest is Base {
         registry.haltAll();
         Order memory o = _order(0, address(nvda), address(usdg), 1e18);
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        bytes memory route = _route(nvdaPool, o.tokenIn, o.tokenOut);
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectRevert(abi.encodeWithSelector(PriceGuard.Halted.selector, address(nvda)));
-        module.ownerSwap(o, p, _route(nvdaPool, address(nvda), address(usdg)));
+        module.ownerSwap(o, p, route);
         vm.prank(safe);
         nvda.transfer(owner, 1e18);
         assertEq(nvda.balanceOf(owner), 1e18);
@@ -742,9 +756,10 @@ contract PolicyModuleTest is Base {
         spy.mint(safe, 1000e18);
         Order memory o = _order(0, address(usdg), address(nvda), 100e6);
         Proof memory p;
-        p.ownerSig = _sign(ownerKey, module.hashOrder(o));
+        bytes memory route = _route(nvdaPool, o.tokenIn, o.tokenOut);
+        p.ownerSig = _sign(ownerKey, _trade(o, route));
         vm.expectPartialRevert(PolicyModule.OverAccountCap.selector);
-        module.ownerSwap(o, p, _route(nvdaPool, address(usdg), address(nvda)));
+        module.ownerSwap(o, p, route);
     }
 
     function test_buyDoesNotPublishAccountEquity() public {

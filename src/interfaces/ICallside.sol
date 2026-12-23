@@ -7,6 +7,8 @@ interface IFeeDiscount {
 }
 
 interface IAgentRegistry {
+    function reviewer() external view returns (address);
+
     /// @return account The account an agent trades from, or zero if the id is unknown.
     function accountOf(bytes32 agent) external view returns (address account);
     function verified(bytes32 agent) external view returns (bool);

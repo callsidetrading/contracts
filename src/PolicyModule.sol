@@ -16,6 +16,8 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 
 /// @param maxTradeUsd Dollars with 18 decimals, like `maxDayUsd`, which counts a trading day.
 /// @param maxTokenBps The most one stock token may be of the account's value after a buy, in basis points.
+/// @param maxSlippageBps The furthest a fill may land from the reference, pool fee included, in basis points: 1 to 200.
+///        The registry's band still applies where it is tighter.
 /// @param sessions The sessions it may trade in, added up: 1 regular, 2 extended, 4 overnight, 8 closed.
 /// @param expiry Unix time the grant stops at, at most 365 days ahead.
 /// @param approveEach Every order also needs the owner's signature.
@@ -23,6 +25,7 @@ struct Limits {
     uint96 maxTradeUsd;
     uint96 maxDayUsd;
     uint16 maxTokenBps;
+    uint16 maxSlippageBps;
     uint8 sessions;
     uint40 expiry;
     bool approveEach;
@@ -42,13 +45,14 @@ struct Order {
     uint256 deadline;
 }
 
-/// @param executorSig The grant key's signature over the order and route. Empty when the key itself is the sender.
-/// @param ownerSig Safe-format owner signatures over the order.
-/// @param holdings Reserved for compatibility with existing submitters. The registry supplies the assets.
+/// @param executorSig The grant key's signature over the order, the route, the signed reference and the submitter.
+///        Empty when the key itself is the sender.
+/// @param ownerSig Safe-format owner signatures over the order and the route.
+/// @param submitter The only sender `executorSig` is good for. Zero lets anyone send it.
 struct Proof {
     bytes executorSig;
     bytes ownerSig;
-    address[] holdings;
+    address submitter;
     SignedRef ref;
 }
 
@@ -69,6 +73,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         bool anyToken;
         address executor;
         uint32 day;
+        uint16 maxSlippageBps;
         uint96 maxTradeUsd;
         uint96 maxDayUsd;
         uint96 spentUsd;
@@ -104,6 +109,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     uint256 public constant MAX_TOKENS = 64;
     uint256 public constant MIN_NOTIONAL_USD = 1e18;
     uint256 public constant MAX_POOL_FEE_BPS = 100;
+    uint256 public constant MAX_SLIPPAGE_BPS = 200;
     uint256 public constant FOLLOW_FEE_BPS = 1000;
     uint256 public constant BUILDER_SHARE_BPS = 7000;
     uint256 private constant BPS = 10_000;
@@ -112,7 +118,11 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     bytes32 public constant ORDER_TYPEHASH = keccak256(
         "Order(uint256 grantId,address safe,address tokenIn,address tokenOut,uint256 amountIn,uint256 minOut,bytes32 thesisHash,uint256 nonce,uint256 deadline)"
     );
-    bytes32 public constant EXECUTION_TYPEHASH = keccak256("Execution(bytes32 order,bytes32 route)");
+    bytes32 private constant TRADE_TYPEHASH = keccak256(
+        "Trade(Order order,bytes32 route)Order(uint256 grantId,address safe,address tokenIn,address tokenOut,uint256 amountIn,uint256 minOut,bytes32 thesisHash,uint256 nonce,uint256 deadline)"
+    );
+    bytes32 private constant EXECUTION_TYPEHASH =
+        keccak256("Execution(bytes32 order,bytes32 route,bytes32 ref,address submitter)");
 
     UniverseRegistry public immutable registry;
     PriceGuard public immutable guard;
@@ -168,6 +178,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     error AgentNotVerified();
     error DedicatedAccount();
     error NotExecutor();
+    error NotSubmitter();
     error OwnerApprovalRequired();
     error BadLimits();
     error BadOrder();
@@ -190,7 +201,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         IAgentRegistry agents_,
         address feeRouter_,
         address weth_
-    ) EIP712("Callside", "1") {
+    ) EIP712("Callside", "2") {
         registry = registry_;
         guard = guard_;
         router = router_;
@@ -327,13 +338,8 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         }
 
         bytes32 orderHash = _consume(order);
-        if (msg.sender != g.executor) {
-            bytes32 digest =
-                _hashTypedDataV4(keccak256(abi.encode(EXECUTION_TYPEHASH, orderHash, keccak256(route))));
-            (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, proof.executorSig);
-            if (err != ECDSA.RecoverError.NoError || signer != g.executor) revert NotExecutor();
-        }
-        if (g.approveEach) _checkOwner(order, orderHash, proof.ownerSig);
+        if (msg.sender != g.executor) _checkExecutor(g.executor, orderHash, route, proof);
+        if (g.approveEach) _checkOwner(order, route, proof.ownerSig);
 
         (uint8 session, uint256 day) = guard.session();
         if (g.sessions & session == 0) revert SessionOff(session);
@@ -386,7 +392,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     {
         if (order.grantId != 0) revert BadOrder();
         bytes32 orderHash = _consume(order);
-        _checkOwner(order, orderHash, proof.ownerSig);
+        _checkOwner(order, route, proof.ownerSig);
 
         // A manual trade hands the trial account back to its owner before changing its holdings.
         uint256 active = trialGrant[order.safe];
@@ -420,7 +426,6 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         return _hashTypedDataV4(_structHash(order));
     }
 
-    /// @return What an account pays per trade after any discount, in hundredths of a basis point.
     function tradingFeePips(address safe) public view returns (uint256) {
         uint256 fee = registry.feeBps() * 100;
         address discountSource = registry.discountSource();
@@ -456,12 +461,14 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
     {
         if (
             l.maxTradeUsd == 0 || l.maxDayUsd < l.maxTradeUsd || l.maxTokenBps == 0 || l.maxTokenBps > BPS
-                || l.sessions == 0 || l.sessions > 15 || l.expiry <= block.timestamp
+                || l.maxSlippageBps == 0 || l.maxSlippageBps > MAX_SLIPPAGE_BPS || l.sessions == 0
+                || l.sessions > 15 || l.expiry <= block.timestamp
                 || l.expiry > block.timestamp + MAX_GRANT_LIFE || tokens.length > MAX_TOKENS
         ) revert BadLimits();
         g.maxTradeUsd = l.maxTradeUsd;
         g.maxDayUsd = l.maxDayUsd;
         g.maxTokenBps = l.maxTokenBps;
+        g.maxSlippageBps = l.maxSlippageBps;
         g.sessions = l.sessions;
         g.expiry = l.expiry;
         g.approveEach = l.approveEach;
@@ -496,10 +503,26 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         orderUsed[orderHash] = true;
     }
 
-    function _checkOwner(Order calldata o, bytes32 orderHash, bytes calldata sig) private view {
+    /// @dev A signed reference counts only when it carries a signature, so an order on a fed token signs zero.
+    function _checkExecutor(address executor, bytes32 orderHash, bytes calldata route, Proof calldata proof)
+        private
+        view
+    {
+        if (proof.submitter != address(0) && proof.submitter != msg.sender) revert NotSubmitter();
+        SignedRef calldata r = proof.ref;
+        bytes32 refHash = r.signature.length == 0 ? bytes32(0) : keccak256(abi.encode(r.token, r.price, r.at));
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(abi.encode(EXECUTION_TYPEHASH, orderHash, keccak256(route), refHash, proof.submitter))
+        );
+        (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(digest, proof.executorSig);
+        if (err != ECDSA.RecoverError.NoError || signer != executor) revert NotExecutor();
+    }
+
+    function _checkOwner(Order calldata o, bytes calldata route, bytes calldata sig) private view {
         if (sig.length == 0) revert OwnerApprovalRequired();
-        bytes memory preimage = abi.encodePacked(hex"1901", _domainSeparatorV4(), _structHash(o));
-        ISafe(o.safe).checkSignatures(orderHash, preimage, sig);
+        bytes32 structHash = keccak256(abi.encode(TRADE_TYPEHASH, _structHash(o), keccak256(route)));
+        bytes memory preimage = abi.encodePacked(hex"1901", _domainSeparatorV4(), structHash);
+        ISafe(o.safe).checkSignatures(keccak256(preimage), preimage, sig);
     }
 
     /// @dev Works out the side, the reference prices and the notional before anything moves.
@@ -567,6 +590,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         if (held < needed) _fromSafe(safe, weth, needed - held, abi.encodeCall(IWETH.deposit, ()));
     }
 
+    /// @dev The owner trading for themselves sets no tolerance of their own, so the band alone applies.
     function _checkBand(Order calldata o, Fill memory f, uint256 amountIn, uint8 session, uint256 poolFeePips)
         private
         view
@@ -575,6 +599,7 @@ contract PolicyModule is EIP712, ReentrancyGuardTransient {
         uint256 outUsd = _usd(f.amountOut, f.buy ? f.ref : f.cashPrice, _decimals(o.tokenOut));
         uint256 gap = outUsd > inUsd ? outUsd - inUsd : inUsd - outUsd;
         uint256 band = registry.bandBps(session) + f.slackBps + _min(poolFeePips / 100, MAX_POOL_FEE_BPS);
+        if (o.grantId != 0) band = _min(band, _grants[o.grantId].maxSlippageBps);
         if (gap * BPS > inUsd * band) revert OutsideBand(gap * BPS / inUsd, band);
     }
 

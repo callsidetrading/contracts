@@ -1,0 +1,17 @@
+{
+  "chainId": 4663,
+  "directOnly": true,
+  "contracts": {
+    "AccountFactory": "0x010491D73dBEdf79d0ac64a168BB18D1e4631911",
+    "PolicyModule": "0xA263772b609E523DFdFf77399B787cD2B2E38d1c",
+    "UniverseRegistry": "0x162aD6cb8c9e62Af9f7253616Db745F308Fe7b05",
+    "SessionCalendar": "0x8A0f0329F415B61108EbfCCea31f03De1a6032Fe",
+    "PriceGuard": "0x3ccb8B616a5c7411A28BEac67c3239411FBaff70",
+    "RouteQuoter": "0x3c4925F46a0d4AE875a9D3527225f6C2879E565d",
+    "SwapRouter": "0x7b5e36F6738Cd9600a1102aE669Ddf0EFc17Ac2A",
+    "CallLog": "0xeD0467E0D721b4d66a2797A2e953E6cc9F324a20",
+    "AgentRegistry": "0xc94F22C8c4F794bC7eaA924160455d5ec89E5Af5",
+    "TrialRegistry": "0x3a909C2d0f7710F6660edD64029F437DFD2E346D",
+    "FeeRouter": "0x33caF6170a3815dB177da25952c82fAa78b9FC08"
+  }
+}

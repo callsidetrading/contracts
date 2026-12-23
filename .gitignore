@@ -3,7 +3,8 @@ dist/
 out/
 cache/
 broadcast/
-deployments/
+/deployments/*
+!/deployments/4663.json
 coverage/
 .env
 .env.*

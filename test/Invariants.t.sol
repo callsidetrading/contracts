@@ -57,8 +57,8 @@ contract Attacker is Base {
         }
     }
 
-    function account() external view returns (address) {
-        return safe;
+    function routerAddress() external view returns (address) {
+        return address(router);
     }
 
     function trade(uint256 usd, uint256 kind, uint256 market, bool useRevoked, uint256 recipientSeed)
@@ -91,9 +91,8 @@ contract Attacker is Base {
             if (module.callLog().count() != before + 1) ++unloggedFills;
             uint256 inUsd = (inBefore - _held(tokenIn)) * _usdPerUnit(tokenIn) / 1e18;
             uint256 outUsd = (_held(tokenOut) - outBefore) * _usdPerUnit(tokenOut) / 1e18;
-            // Band 300 + feed slack 50 + pool fee 5 + trading fee 10, plus rounding on dollar-sized orders, plus
-            // another feed slack when ETH is the cash.
-            uint256 tolerance = cash == address(weth) ? 416 : 366;
+            // Net proceeds also reflect the 10 bps trading fee and up to 1 bp of rounding.
+            uint256 tolerance = _limits().maxSlippageBps + 11;
             if (outUsd * 10_000 < inUsd * (10_000 - tolerance)) ++fillsOutsideBand;
             (, uint256 day) = guard.session();
             spent[day] += inUsd;
@@ -175,9 +174,10 @@ contract Attacker is Base {
         }
         if (kind == 4) {
             Order memory o = _order(0, address(usdg), address(nvda), 1000e6);
+            bytes memory route = _route(nvdaPool, address(usdg), address(nvda));
             Proof memory p;
-            p.ownerSig = _sign(agentKey, module.hashOrder(o));
-            try module.ownerSwap(o, p, _route(nvdaPool, address(usdg), address(nvda))) {} catch {}
+            p.ownerSig = _sign(agentKey, _trade(o, route));
+            try module.ownerSwap(o, p, route) {} catch {}
         }
         vm.stopPrank();
     }
@@ -240,10 +240,12 @@ contract Invariants is Base {
     }
 
     function invariant_theRouterKeepsNothing() public view {
+        address target = a.routerAddress();
+        assertGt(target.code.length, 0);
         for (uint256 i; i < 4; ++i) {
-            assertEq(MockCash(a.tokens(i)).balanceOf(address(router)), 0);
+            assertEq(MockCash(a.tokens(i)).balanceOf(target), 0);
         }
-        assertEq(address(router).balance, 0);
+        assertEq(target.balance, 0);
     }
 
     function invariant_everyFillIsInsideTheBand() public view {
